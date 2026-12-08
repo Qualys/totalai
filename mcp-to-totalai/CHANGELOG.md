@@ -14,6 +14,11 @@ To upgrade, replace the whole folder but keep your `.env` and `out/`.
 
 ---
 
+## 1.0.1 (2026-12-07)
+
+Documentation only. No change to commands, options or the CSV format.
+- README: new Requirements, Security, Version and Author sections.
+
 ## 1.0.0 (2026-12-03)
 
 First release.

@@ -54,7 +54,7 @@ import mcp_scan_prep as prep                      # noqa: E402  VM detection pag
 import mcp_evidence as mev                        # noqa: E402  processes/containers/ports/CSAM/appliances
 from server import totalai                        # noqa: E402  TotalAI asset create + scan launch
 
-__version__ = "1.0.0"                             # semver; every change gets a CHANGELOG.md entry
+__version__ = "1.0.1"                             # semver; every change gets a CHANGELOG.md entry
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 AI_QIDS_FILES = (os.path.join(_HERE, "ai_ig_qids.json"),                       # shipped with the script

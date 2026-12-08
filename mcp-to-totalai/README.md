@@ -11,7 +11,11 @@ read-only   read-only                                  writes to TotalAI   refre
 Only `apply` writes anything, and it only creates TotalAI MCP assets and launches TotalAI scans. Nothing is changed on
 your hosts, in VMDR or in CSAM.
 
-Requirements (Python, network, Qualys permissions, scanners) are in **[REQUIREMENTS.md](REQUIREMENTS.md)**.
+## Requirements
+
+Linux or macOS with Python 3.9 or later, HTTPS access to your Qualys platform, and a Qualys user with API access to
+VMDR, CSAM and TotalAI. Full details (network and proxy, permissions per module, scanners) are in
+**[REQUIREMENTS.md](REQUIREMENTS.md)**.
 
 ---
 
@@ -201,8 +205,6 @@ Each `plan` writes a new CSV, so earlier runs are kept.
   last run.
 - **Without the wrappers:** `python3 tool/mcp_detect_to_scan.py <command> --env-file .env ...` works the same way.
 - **More options:** `./run.sh plan --help-all` and `./run.sh apply --help-all`.
-- **Version:** `./run.sh --version`. What changed in each version is in [CHANGELOG.md](CHANGELOG.md). To upgrade,
-  replace the folder but keep `.env` and `out/`.
 
 ## Troubleshooting
 
@@ -220,3 +222,24 @@ Each `plan` writes a new CSV, so earlier runs are kept.
 | `No MCP servers with recent evidence` | Nothing found in the last 30 days for what your user can see |
 
 For support, send the `_run.log` file (it starts with the tool version). It has no credentials, but it does contain host names and IP addresses.
+
+## Security
+
+- No credentials are stored in this folder. The tool reads them from your `.env` file or from environment
+  variables, and never prints or logs them. Keep `.env` private (`chmod 600 .env`) and never share it.
+- Files in `out/` contain host names, IP addresses and MCP server details from your environment. Treat them as
+  internal data.
+- Only `apply` writes anything, and only to TotalAI (MCP assets and scans). Nothing is changed on your hosts, in
+  VMDR or in CSAM.
+
+## Version
+
+`./run.sh --version` prints the version, and every run log starts with it. What changed in each version is in
+[CHANGELOG.md](CHANGELOG.md). To upgrade, replace the whole folder but keep your `.env` and `out/`.
+
+## Author
+
+Yash Jhunjhunwala (Lead SME, Cloud Security)
+Project: mcp-to-totalai
+Last updated: December 2026
+
