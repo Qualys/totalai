@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""
+mcp_scan_prep.py - find MCP servers from VMDR QID 48288, classify how sure we
+are, and give the URL to confirm and scan in TotalAI.
+
+Flow (read-only):
+  1-2. Detections VMDR host detection API, qids=48288[,5004519], show_results=1
+                  -> the flagged hosts plus the probe reply / process list.
+                  One call by default: the API cost is the subscription-wide QID
+                  filter (~15 min on us02), not the result text.
+                  --two-step: host list (show_results=0) then details by host ID.
+                  --ids:      details for known host IDs only.
+  3. Classify     one row per host + port (see VERDICTS below)
+  4. Cross-check  (optional, --totalai) TotalAI MCP assets, matched on
+                  host + port, so you can see what is already onboarded
+
+QID 48288 "Model Context Protocol (MCP) Server Detected" carries Qualys' own
+label in the first line of RESULTS:
+  "Model Context Protocol (MCP) Server detected on N port."   -> DETECTED
+  "Potential Model Context Protocol (MCP) Server detected..."  -> POTENTIAL
+  process list (no port, agent)                                -> AGENT
+QID 5004519 "MCP SDK Detected" (agent) -> SDK
+
+VERDICTS (our read of the RESULTS text, strongest first):
+  definitive          the probe got an MCP reply: an SSE endpoint event
+                      ("event: endpoint" or "data: .../messages...") or a
+                      JSON-RPC initialize result. URL comes from the probe.
+  likely_network      the port answered with a JSON-RPC error (typically a
+                      stateful server wanting a session ID) - MCP, not confirmed.
+  likely_agent        agent saw an MCP server process listening on --port N.
+                      Path is inferred from the transport - verify first.
+  auth_required       401/403 with an OAuth challenge (MCP authorization spec).
+  self_described      the port returned JSON calling itself MCP ("mcp": true,
+                      an endpoints list) but no protocol handshake.
+  local_only          agent saw a server bound to 127.0.0.1/localhost.
+  agent_no_port       agent saw an MCP process with no port (stdio).
+  false_positive_echo server echoed our request back (not MCP).
+  weak                port answered, but not with MCP (often a web page).
+  sdk_only            MCP library installed, no running server seen.
+
+Credentials: QUALYS_USER / QUALYS_PASS (or QUALYS_USERNAME / QUALYS_PASSWORD),
+optionally loaded from --env-file. The user needs VM API access; --totalai
+also needs TotalAI.
+
+Usage:
+  python3 mcp_scan_prep.py --env-file .env -o mcp_servers.xlsx
+  python3 mcp_scan_prep.py --env-file .env --totalai --save-xml raw/ -o out.xlsx
+  python3 mcp_scan_prep.py --from-xml raw/*.xml -o out.csv          # offline
+"""
+import argparse, base64, csv, html, json, os, re, sys, time
+import urllib.error, urllib.parse, urllib.request
+import xml.etree.ElementTree as ET
+
+QID_SERVER, QID_SDK = 48288, 5004519
+PODS = {  # short name -> (VM API, gateway)
+    "us01": ("https://qualysapi.qualys.com", "https://gateway.qg1.apps.qualys.com"),
+    "us02": ("https://qualysapi.qg2.apps.qualys.com", "https://gateway.qg2.apps.qualys.com"),
+    "us03": ("https://qualysapi.qg3.apps.qualys.com", "https://gateway.qg3.apps.qualys.com"),
+    "us04": ("https://qualysapi.qg4.apps.qualys.com", "https://gateway.qg4.apps.qualys.com"),
+    "eu01": ("https://qualysapi.qualys.eu", "https://gateway.qg1.apps.qualys.eu"),
+    "eu02": ("https://qualysapi.qg2.apps.qualys.eu", "https://gateway.qg2.apps.qualys.eu"),
+    "ca01": ("https://qualysapi.qg1.apps.qualys.ca", "https://gateway.qg1.apps.qualys.ca"),
+    "in01": ("https://qualysapi.qg1.apps.qualys.in", "https://gateway.qg1.apps.qualys.in"),
+}
+ORDER = ["definitive", "likely_network", "likely_agent", "auth_required", "self_described",
+         "local_only", "agent_no_port", "false_positive_echo", "weak", "sdk_only"]
+CONFIDENCE = {"definitive": "High", "likely_network": "Medium", "likely_agent": "Medium",
+              "auth_required": "Medium", "self_described": "Medium", "local_only": "Low",
+              "agent_no_port": "Low", "sdk_only": "Low", "false_positive_echo": "None", "weak": "None"}
+ACTION = {
+    "definitive": "Create MCP server in TotalAI with this URL and scan",
+    "likely_network": "Real endpoint that rejected the probe (usually needs a session) - create and scan",
+    "likely_agent": "Verify with one initialize handshake, then create and scan",
+    "auth_required": "MCP behind OAuth - get credentials, then create and scan with auth",
+    "self_described": "Says it is MCP but did not handshake - verify the listed endpoint first",
+    "local_only": "Bound to localhost - not reachable for a network scan",
+    "agent_no_port": "stdio server (no port) - not network-scannable",
+    "false_positive_echo": "Dismiss - echo server, not MCP",
+    "weak": "Do not scan - port answered but not with MCP",
+    "sdk_only": "Signal only - MCP library installed, no server seen",
+}
+UA = "mcp_scan_prep/2.0"
+log = lambda *a: print(*a, file=sys.stderr, flush=True)
+
+# ================================================================ HTTP
+def _open(req, timeout, what, retries=4):
+    """urlopen with backoff on 409 (VM API concurrency limit) / 429 / 5xx."""
+    for attempt in range(retries + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            body = e.read()[:600].decode(errors="replace")
+            if e.code == 401:
+                sys.exit(f"{what}: HTTP 401 - check the username/password")
+            if e.code in (409, 429, 500, 502, 503, 504) and attempt < retries:
+                wait = int(e.headers.get("Retry-After") or 0) or 30 * (attempt + 1)
+                log(f"  {what}: HTTP {e.code}, retrying in {wait}s")
+                time.sleep(wait)
+                continue
+            sys.exit(f"{what}: HTTP {e.code}\n{body}")
+        except urllib.error.URLError as e:
+            if attempt < retries:
+                log(f"  {what}: {e.reason}, retrying"); time.sleep(15); continue
+            sys.exit(f"{what}: {e.reason}")
+
+def vm_detections(api, auth, params, what, save_dir=None):
+    """Call the VM host detection API, following WARNING/URL pagination."""
+    # v4.0: v2.0 is end-of-service (EOL ~2027-06); v4.0 output verified identical on us02 2026-11-25
+    url = api.rstrip("/") + "/api/4.0/fo/asset/host/vm/detection/"
+    nxt, pages = url + "?" + urllib.parse.urlencode(params), []
+    while nxt:
+        t0 = time.time()
+        req = urllib.request.Request(nxt, headers={"Authorization": f"Basic {auth}",
+                                                   "X-Requested-With": UA, "User-Agent": UA})
+        body = _open(req, 1800, what)
+        root = ET.fromstring(body)
+        code = root.findtext(".//RESPONSE/CODE")
+        if code:  # SIMPLE_RETURN error envelope
+            sys.exit(f"{what}: API error {code}: {root.findtext('.//RESPONSE/TEXT')}")
+        pages.append(body)
+        log(f"  {what} page {len(pages)}: {len(root.findall('.//HOST'))} hosts, "
+            f"{len(body):,} bytes, {time.time() - t0:.0f}s")
+        if save_dir:
+            os.makedirs(save_dir, exist_ok=True)
+            slug = re.sub(r"\W+", "_", what)
+            fn = os.path.join(save_dir, f"{slug}_{len(pages)}.xml")
+            open(fn, "wb").write(body)
+        w = root.find(".//WARNING/URL")
+        nxt = w.text if w is not None and w.text else None
+    return pages
+
+def list_flagged_hosts(api, auth, qids, save_dir=None):
+    """Step 1: host IDs with an open detection for the QIDs (no RESULTS text)."""
+    pages = vm_detections(api, auth, {
+        "action": "list", "qids": qids, "show_results": "0", "show_igs": "1",
+        "status": "New,Active,Re-Opened", "truncation_limit": "1000",
+        "output_format": "XML"}, "host list", save_dir)
+    ids = []
+    for body in pages:
+        ids += [h.findtext("ID") for h in ET.fromstring(body).iter("HOST")]
+    return sorted(set(filter(None, ids)), key=int)
+
+def fetch_details(api, auth, ids, qids, batch=100, save_dir=None):
+    """Step 2: detection RESULTS for those hosts, in batches of host IDs."""
+    pages = []
+    for i in range(0, len(ids), batch):
+        chunk = ids[i:i + batch]
+        pages += vm_detections(api, auth, {
+            "action": "list", "ids": ",".join(chunk), "qids": qids,
+            "show_results": "1", "show_igs": "1", "show_asset_id": "1",
+            "status": "New,Active,Re-Opened", "truncation_limit": "0",
+            "output_format": "XML"},
+            f"details {i // batch + 1}/{-(-len(ids) // batch)}", save_dir)
+    return pages
+
+# ================================================================ classify
+def qualys_label(first_line, port):
+    if not port:
+        return "AGENT"
+    if first_line.startswith("Potential"):
+        return "POTENTIAL"
+    if "Server detected" in first_line:
+        return "DETECTED"
+    return ""
+
+def split_probe(r):
+    """-> (method, path, host_header, response_text) for a network probe."""
+    m = re.search(r"^(GET|POST|PUT|OPTIONS|HEAD) (\S+) HTTP/[\d.]+$", r, re.M)
+    if not m:
+        return "", "/", "", r
+    rest = r[m.end():]
+    hdr_end = re.search(r"\n[ \t]*\n", rest)
+    headers = rest[:hdr_end.start()] if hdr_end else rest
+    after = rest[hdr_end.end():] if hdr_end else ""
+    host = (re.search(r"^Host:\s*(\S+)", headers, re.M | re.I) or [None, ""])[1]
+    clen = re.search(r"^Content-Length:\s*(\d+)", headers, re.M | re.I)
+    if clen:  # skip our own request body so it is never mistaken for a reply
+        after = after[int(clen.group(1)):]
+    return m.group(1), m.group(2), host, after
+
+def classify_probe(r, ip, port, ssl):
+    method, path, host, resp = split_probe(r)
+    host = host or f"{ip}:{port}"
+    if not re.search(r":\d+$", host):
+        host = f"{host}:{port}"
+    scheme = "https" if ssl or str(port) == "443" else "http"
+    url = f"{scheme}://{host}{path}"
+    first_resp = next((l.strip() for l in resp.splitlines() if l.strip()), "")[:160]
+    # SSE transport: endpoint event, or a bare data line pointing at /messages
+    sse = re.search(r"^event:\s*endpoint\s*$", resp, re.M) or \
+        re.search(r"^data:\s*(\S*/messages\S*)", resp, re.M)
+    if sse:
+        ep = re.search(r"^data:\s*(\S+)", resp, re.M)
+        return dict(verdict="definitive", transport="sse", url=url,
+                    evidence=f"SSE endpoint -> {ep.group(1) if ep else '?'}")
+    # Streamable HTTP: JSON-RPC result to our initialize
+    if re.search(r'"jsonrpc"\s*:', resp) and re.search(r'"result"\s*:', resp) and \
+            re.search(r'"(serverInfo|capabilities|protocolVersion)"', resp):
+        name = re.search(r'"serverInfo"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)"', resp)
+        return dict(verdict="definitive", transport="streamable-http", url=url,
+                    server=name.group(1) if name else "",
+                    evidence="JSON-RPC initialize result" + (f" ({name.group(1)})" if name else ""))
+    # only MCP servers hand out an Mcp-Session-Id header
+    sid = re.search(r"^Mcp-Session-Id:\s*(\S+)", resp, re.M | re.I)
+    if sid:
+        return dict(verdict="definitive", transport="streamable-http", url=url,
+                    evidence=f"Mcp-Session-Id header returned ({sid.group(1)[:24]})")
+    # our own request reflected back (JSON echo servers, PHP var_dump pages, ...)
+    if re.search(r'"mcp-protocol-version"\s*:|qualys-scan', resp, re.I):
+        return dict(verdict="false_positive_echo", url=url, evidence="echoed our request headers")
+    # MCP authorization spec: 401 + WWW-Authenticate pointing at protected-resource metadata
+    status = (re.search(r"^HTTP/[\d.]+ (\d{3})", resp, re.M) or [None, ""])[1]
+    if status in ("401", "403") and re.search(
+            r"resource_metadata|oauth-protected-resource|WWW-Authenticate:\s*Bearer", resp, re.I):
+        meta = (re.search(r'resource_metadata="?([^",\s]+)', resp, re.I) or [None, ""])[1]
+        return dict(verdict="auth_required", transport="streamable-http", url=url,
+                    evidence=f"HTTP {status} with OAuth challenge" + (f" (metadata {meta})" if meta else ""))
+    # JSON-RPC error: an MCP-style endpoint that rejected our probe (often "no valid session ID")
+    if re.search(r'"jsonrpc"\s*:\s*"2\.0"', resp) and re.search(r'"error"\s*:\s*\{', resp):
+        msg = (re.search(r'"message"\s*:\s*"([^"]{0,120})', resp) or [None, ""])[1]
+        return dict(verdict="likely_network", transport="streamable-http", url=url,
+                    evidence=f"JSON-RPC error reply: {msg}" if msg else "JSON-RPC error reply")
+    # JSON that describes itself as MCP (manifest / discovery doc) without a handshake
+    if not re.search(r"<!DOCTYPE|<html", resp, re.I) and (
+            re.search(r'"mcp"\s*:\s*true|"mcp_endpoints"\s*:', resp, re.I) or
+            re.search(r'"endpoints"\s*:\s*\[[^\]]*"/mcp', resp, re.I) or
+            re.search(r'^\s*\{.*Model Context Protocol', resp, re.I | re.S)):
+        name = (re.search(r'"(?:server|name)"\s*:\s*"([^"]+)"', resp) or [None, ""])[1]
+        eps = re.findall(r'"((?:https?://[^"\s]+)?/[^"\s]*mcp[^"\s]*)"', resp, re.I)
+        full = [e for e in eps if e.startswith("http")]
+        scan = full[0] if full else (f"{scheme}://{host}{eps[0]}" if eps else url)
+        return dict(verdict="self_described", transport="unknown", url=scan, server=name,
+                    evidence=f"JSON says MCP, no handshake; {len(eps)} endpoint(s): " + ", ".join(eps[:4]))
+    kind = "HTML page" if re.search(r"<!DOCTYPE|<html", resp, re.I) else \
+        ("JSON-RPC error" if re.search(r'"jsonrpc"', resp) else "non-MCP reply")
+    return dict(verdict="weak", url=url, evidence=f"{kind}: {first_resp}")
+
+PROC_NOISE = re.compile(r"\s+[A-Za-z_][A-Za-z0-9_]*=\S*")  # trailing ENV=VALUE pairs
+
+def classify_agent(r, ip):
+    """Agent process list -> one result per distinct listening port (or one stdio row)."""
+    by_port, stdio = {}, []
+    for line in r.splitlines():
+        if not line.strip() or line.strip() == "MCP Server detected":
+            continue
+        cmd = PROC_NOISE.sub("", line)
+        cmd = re.sub(r"^\S+\s+\d+\s+[\d.]+\s+[\d.]+\s+\d+\s+\d+\s+\S+\s+\S+\s+\S+\s+[\d:]+\s+", "", cmd)
+        name = re.search(r"(@modelcontextprotocol/[\w.-]+|\bmcp[-_][\w.-]+|\b[\w-]*mcp[\w-]*:app|\b[\w-]+[-_]mcp\b[\w-]*)", cmd, re.I)
+        name = name.group(1) if name else ""
+        port = re.search(r"--port[ =](\d+)", cmd)
+        if not port:
+            if name: stdio.append(name)
+            continue
+        p = port.group(1)
+        bind = (re.search(r"--host[ =](\S+)", cmd) or [None, ""])[1]
+        base = (re.search(r"--baseUrl[ =](\S+)", cmd) or [None, ""])[1]
+        tr = (re.search(r"--outputTransport[ =](\S+)", cmd) or [None, ""])[1].lower()
+        if tr.startswith("streamable"):
+            transport, path = "streamable-http", "/mcp"
+        elif "supergateway" in cmd:
+            transport, path = "sse", "/sse"
+        else:
+            transport, path = "unknown", "/mcp"
+        e = by_port.setdefault(p, dict(names=set(), bind=bind, base=base,
+                                       transport=transport, path=path, cmd=cmd[:200]))
+        if name: e["names"].add(name)
+        e["bind"] = e["bind"] or bind
+        e["base"] = e["base"] or base
+    out = []
+    for p, e in sorted(by_port.items(), key=lambda kv: int(kv[0])):
+        local = e["bind"] in ("127.0.0.1", "localhost", "::1")
+        server = ", ".join(sorted(e["names"]))
+        out.append(dict(
+            verdict="local_only" if local else "likely_agent", port=p, transport=e["transport"],
+            url=f"http://{ip}:{p}{e['path']}", server=server,
+            evidence=(f"bind {e['bind']} " if e["bind"] else "") +
+                     (f"baseUrl {e['base']} " if e["base"] else "") + "| " + e["cmd"]))
+    if not out:
+        out.append(dict(verdict="agent_no_port", port="", transport="stdio", url="",
+                        server=", ".join(sorted(set(stdio))),
+                        evidence="MCP process with no listening port"))
+    elif stdio:
+        out[-1]["evidence"] += f" | also stdio: {', '.join(sorted(set(stdio)))}"
+    return out
+
+def classify_sdk(r):
+    """5004519 RESULTS is a TSV: Package, Installed Version, Required Version, Language, Install Path.
+    The install path usually names the MCP server that bundles the SDK."""
+    sdks, owners = set(), set()
+    for line in r.splitlines():
+        f = line.split("\t")
+        if len(f) < 5 or f[0] == "Package":
+            continue
+        sdks.add(f"{f[0]} {f[1]} ({f[3]})")
+        own = re.search(r"(?:tools|node_modules)[/\\](@[\w.-]+[/\\])?([\w.-]*(?:mcp|server)[\w.-]*)", f[4], re.I)
+        if own and own.group(2).lower() not in ("sdk", "mcp"):
+            owners.add((own.group(1) or "").replace("\\", "/") + own.group(2))
+    return dict(verdict="sdk_only", transport="", url="", server=", ".join(sorted(owners)[:6]),
+                evidence=("SDK: " + ", ".join(sorted(sdks)[:4])) if sdks else r.strip()[:160])
+
+def parse(pages):
+    rows = []
+    for body in pages:
+        for h in ET.fromstring(body).iter("HOST"):
+            t = lambda tag: (h.findtext(tag) or "").strip()
+            hostinfo = dict(host_id=t("ID"), asset_id=t("ASSET_ID"), ip=t("IP"),
+                            dns=t("DNS") or t("NETBIOS"), os=t("OS"))
+            for d in h.iter("DETECTION"):
+                dt = lambda tag: (d.findtext(tag) or "").strip()
+                qid = int(dt("QID") or 0)
+                r = html.unescape(d.findtext("RESULTS") or "")
+                port = dt("PORT") if dt("PORT") not in ("", "0") else ""
+                first = r.splitlines()[0].strip() if r else ""
+                base = dict(hostinfo, qid=qid, last_found=dt("LAST_FOUND_DATETIME"),
+                            first_found=dt("FIRST_FOUND_DATETIME"))
+                if qid == QID_SDK:
+                    results = [dict(classify_sdk(r), port="")]
+                    label = "SDK"
+                elif port:
+                    results = [dict(classify_probe(r, hostinfo["ip"], port, dt("SSL") == "1"), port=port)]
+                    label = qualys_label(first, port)
+                else:
+                    results = classify_agent(r, hostinfo["ip"])
+                    label = "AGENT"
+                for c in results:
+                    rows.append(dict(base, qualys_label=label, **c))
+    # an agent row for a port the network probe already proved is redundant
+    proven = {(r["host_id"], r["port"]) for r in rows if r["verdict"] == "definitive"}
+    rows = [r for r in rows if not (r["qualys_label"] == "AGENT" and (r["host_id"], r["port"]) in proven)]
+    for r in rows:
+        r["action"] = ACTION[r["verdict"]]
+        r["confidence"] = CONFIDENCE[r["verdict"]]
+    rows.sort(key=lambda x: (ORDER.index(x["verdict"]), x["dns"] or x["ip"], int(x["port"] or 0)))
+    return rows
+
+# ================================================================ TotalAI cross-check
+def totalai_mcp_assets(gateway, user, pw):
+    """All TotalAI MCP assets (CONFIRMED and POTENTIAL). Status is filtered client-side:
+    asset.status is not a supported QQL token (QAPI-400005)."""
+    gw = gateway.rstrip("/")
+    tok = _open(urllib.request.Request(gw + "/auth", method="POST", data=urllib.parse.urlencode(
+        {"username": user, "password": pw, "token": "true"}).encode(),
+        headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": UA}), 60, "gateway auth").decode().strip()
+    out, scroll = [], None
+    while True:
+        body = {"filter": {"assetQql": "asset.type: MCP"}, "size": 200,
+                "fields": "id,name,status,runtime,url,endpoints,lastUpdatedDate"}
+        if scroll:
+            body["scrollInfo"] = scroll
+        data = json.loads(_open(urllib.request.Request(
+            gw + "/tai/api/1.1/asset/search", method="POST", data=json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json",
+                     "Accept": "application/json", "User-Agent": UA}), 120, "TotalAI asset search"))
+        items = data.get("content") or []
+        out += items
+        scroll = data.get("scrollInfo")
+        if not items or not scroll or len(out) >= int(data.get("totalElements") or 0):
+            return out
+
+def url_key(url):
+    m = re.match(r"(https?)://([^/:]+)(?::(\d+))?", url or "", re.I)
+    if not m:
+        return None
+    return m.group(2).lower(), m.group(3) or ("443" if m.group(1).lower() == "https" else "80")
+
+def cross_check(rows, assets):
+    """Mark rows already present in TotalAI; return TotalAI assets with no VMDR row."""
+    idx = {}
+    for a in assets:
+        k = url_key(a.get("url"))
+        if k: idx.setdefault(k, a)
+    used = set()
+    for r in rows:
+        keys = {(r["ip"].lower(), r["port"])}
+        for v in (r.get("dns"), (url_key(r.get("url")) or ("", ""))[0]):
+            if not v:
+                continue
+            keys.add((v.lower(), r["port"]))
+            # EC2 public DNS embeds the public IP TotalAI is usually given
+            ec2 = re.match(r"ec2-(\d+)-(\d+)-(\d+)-(\d+)\.", v, re.I)
+            if ec2:
+                keys.add((".".join(ec2.groups()), r["port"]))
+        hit = next((idx[k] for k in keys if k in idx), None)
+        r["totalai"] = f'{hit.get("status")}: {hit.get("name")} (id {hit.get("id")})' if hit else ""
+        if hit: used.add(hit.get("id"))
+    return [a for a in assets if a.get("id") not in used]
+
+# ================================================================ output
+COLS = ["confidence", "verdict", "qualys_label", "host_id", "asset_id", "ip", "dns", "port", "url",
+        "transport", "server", "evidence", "totalai", "qid", "last_found", "action"]
+TAI_COLS = ["id", "name", "status", "url", "endpoints"]
+FILLS = {"definitive": "E6F4EA", "likely_network": "FFF4E0", "auth_required": "FFF4E0",
+         "likely_agent": "FFF4E0", "self_described": "FFF9DB", "local_only": "F3F4F6",
+         "agent_no_port": "F3F4F6", "false_positive_echo": "FDECEA", "weak": "FFFFFF",
+         "sdk_only": "EEF2FF"}
+
+def write(rows, out, tai_only=None, summary=None):
+    if out.endswith(".xlsx"):
+        try:
+            from openpyxl import Workbook
+            from openpyxl.styles import Font, PatternFill
+        except ImportError:
+            out = out[:-5] + ".csv"
+            log("openpyxl not installed - writing CSV instead")
+        else:
+            wb = Workbook()
+            ws = wb.active; ws.title = "MCP endpoints"
+            ws.append(COLS)
+            for r in rows:
+                ws.append([str(r.get(k, "")) if k != "qid" else r.get(k) for k in COLS])
+                for c in ws[ws.max_row]:
+                    c.fill = PatternFill("solid", fgColor=FILLS.get(r["verdict"], "FFFFFF"))
+            widths = [11, 18, 12, 12, 12, 15, 34, 7, 60, 16, 30, 70, 34, 9, 21, 52]
+            for i, w in enumerate(widths):
+                ws.column_dimensions[chr(65 + i)].width = w
+            if tai_only is not None:
+                ws2 = wb.create_sheet("TotalAI not in VMDR")
+                ws2.append(TAI_COLS)
+                for a in tai_only:
+                    ws2.append([", ".join(a.get(k) or []) if k == "endpoints" else str(a.get(k, "")) for k in TAI_COLS])
+            if summary:
+                ws3 = wb.create_sheet("Summary")
+                for line in summary:
+                    ws3.append([line])
+            for s in wb.worksheets:
+                if s.max_row:
+                    for c in s[1]: c.font = Font(bold=True)
+                    s.freeze_panes = "A2"
+                    if s.title != "Summary": s.auto_filter.ref = s.dimensions
+            wb.save(out)
+            return out
+    with open(out, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
+        w.writeheader(); w.writerows(rows)
+    return out
+
+def summarize(rows, tai_only):
+    lines = [f"{len(rows)} rows from {len({r['host_id'] for r in rows})} hosts"]
+    for v in ORDER:
+        sel = [r for r in rows if r["verdict"] == v]
+        if sel:
+            lines.append(f"  {v:<20} {len(sel):>4} rows  {len({r['host_id'] for r in sel}):>3} hosts")
+    labels = {}
+    for r in rows: labels[r["qualys_label"]] = labels.get(r["qualys_label"], 0) + 1
+    lines.append("Qualys label: " + ", ".join(f"{k or '?'}={n}" for k, n in sorted(labels.items())))
+    pot_def = sum(1 for r in rows if r["qualys_label"] == "POTENTIAL" and r["verdict"] == "definitive")
+    if pot_def:
+        lines.append(f"{pot_def} rows Qualys labels POTENTIAL that answered as MCP (definitive)")
+    if tai_only is not None:
+        lines.append(f"TotalAI: {sum(1 for r in rows if r.get('totalai'))} rows already in TotalAI, "
+                     f"{len(tai_only)} TotalAI MCP assets with no VMDR detection")
+    return lines
+
+# ================================================================ main
+def load_env(path):
+    with open(path, encoding="utf-8-sig") as f:          # -sig: a BOM (Windows Notepad) would hide the first key
+        lines = f.read().splitlines()
+    for line in lines:
+        m = re.match(r"\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(.*?)\s*$", line)
+        if m and not line.lstrip().startswith("#"):
+            os.environ.setdefault(m.group(1), m.group(2).strip("'\""))
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--pod", choices=sorted(PODS), default="us02", help="sets --api and --gateway (default us02)")
+    ap.add_argument("--api", help="VM API server, overrides --pod")
+    ap.add_argument("--gateway", help="gateway, overrides --pod (only used with --totalai)")
+    ap.add_argument("--env-file", help="file with QUALYS_USER/QUALYS_PASS lines")
+    ap.add_argument("--no-sdk", action="store_true", help=f"skip QID {QID_SDK} (MCP SDK)")
+    ap.add_argument("--totalai", action="store_true", help="cross-check against TotalAI MCP assets")
+    ap.add_argument("--two-step", action="store_true",
+                    help="list flagged hosts first, then fetch details by host ID (slower on large subscriptions)")
+    ap.add_argument("--ids", help="comma-separated VM host IDs: skip discovery, fetch details for these only")
+    ap.add_argument("--batch", type=int, default=100, help="host IDs per details call (default 100)")
+    ap.add_argument("--save-xml", metavar="DIR", help="keep raw API responses for --from-xml reruns")
+    ap.add_argument("--from-xml", nargs="+", metavar="FILE", help="classify saved detection XML (no API)")
+    ap.add_argument("-o", "--out", default="mcp_servers.xlsx")
+    a = ap.parse_args()
+    if a.env_file:
+        load_env(a.env_file)
+    api = a.api or PODS[a.pod][0]
+    gateway = a.gateway or PODS[a.pod][1]
+    user = os.environ.get("QUALYS_USER") or os.environ.get("QUALYS_USERNAME")
+    pw = os.environ.get("QUALYS_PASS") or os.environ.get("QUALYS_PASSWORD")
+    qids = str(QID_SERVER) if a.no_sdk else f"{QID_SERVER},{QID_SDK}"
+    if (not a.from_xml or a.totalai) and not (user and pw):
+        sys.exit("Set QUALYS_USER and QUALYS_PASS (or pass --env-file)")
+
+    t0 = time.time()
+    if a.from_xml:
+        pages = [open(x, "rb").read() for x in a.from_xml]
+    else:
+        auth = base64.b64encode(f"{user}:{pw}".encode()).decode()
+        if a.ids:
+            ids = [i.strip() for i in a.ids.split(",") if i.strip()]
+            log(f"[2/3] detection details for {len(ids)} given hosts on {api}")
+            pages = fetch_details(api, auth, ids, qids, a.batch, a.save_xml)
+        elif a.two_step:
+            log(f"[1/3] hosts with QID {qids} on {api}")
+            ids = list_flagged_hosts(api, auth, qids, a.save_xml)
+            log(f"      {len(ids)} hosts")
+            if not ids:
+                sys.exit("No hosts have these QIDs open - nothing to do")
+            log(f"[2/3] detection details for {len(ids)} hosts")
+            pages = fetch_details(api, auth, ids, qids, a.batch, a.save_xml)
+        else:
+            # One call: the API's cost is the subscription-wide QID filter, not the
+            # RESULTS text (us02: 893s without results vs 960s with), so splitting
+            # into list + details roughly doubles the runtime.
+            log(f"[1-2/3] detections with results for QID {qids} on {api} (can take 15+ min)")
+            pages = vm_detections(api, auth, {
+                "action": "list", "qids": qids, "show_results": "1", "show_igs": "1",
+                "show_asset_id": "1", "status": "New,Active,Re-Opened",
+                "truncation_limit": "500", "output_format": "XML"}, "detections", a.save_xml)
+    rows = parse(pages)
+    if a.no_sdk:
+        rows = [r for r in rows if r["qid"] != QID_SDK]
+    tai_only = None
+    if a.totalai:
+        log(f"[3/3] TotalAI MCP assets on {gateway}")
+        assets = totalai_mcp_assets(gateway, user, pw)
+        log(f"      {len(assets)} assets")
+        tai_only = cross_check(rows, assets)
+    summary = summarize(rows, tai_only)
+    out = write(rows, a.out, tai_only, summary)
+    print("\n".join(summary))
+    print(f"-> {out}  ({time.time() - t0:.0f}s)")
+
+if __name__ == "__main__":
+    main()

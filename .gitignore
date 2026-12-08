@@ -1,0 +1,8 @@
+# Credentials and run output never go in git
+.env
+*.env
+!.env.example
+out/
+__pycache__/
+*.pyc
+.DS_Store

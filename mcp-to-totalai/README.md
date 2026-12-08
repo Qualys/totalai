@@ -1,0 +1,222 @@
+# mcp-to-totalai: scan your MCP servers with Qualys TotalAI
+
+This tool finds MCP (Model Context Protocol) servers in your Qualys VMDR data, onboards them as TotalAI MCP assets
+and launches TotalAI scans against them.
+
+```
+check  ──►  plan  ──►  review the CSV (optional)  ──►  apply  ──►  status
+read-only   read-only                                  writes to TotalAI   refresh scan status
+```
+
+Only `apply` writes anything, and it only creates TotalAI MCP assets and launches TotalAI scans. Nothing is changed on
+your hosts, in VMDR or in CSAM.
+
+Requirements (Python, network, Qualys permissions, scanners) are in **[REQUIREMENTS.md](REQUIREMENTS.md)**.
+
+---
+
+## Contents
+
+```
+mcp-to-totalai/
+├── README.md          this file
+├── REQUIREMENTS.md    what you need before you start
+├── .env.example       credentials template: copy to .env
+├── run.sh             the script to run
+├── CHANGELOG.md       versions and what changed
+├── VERSION
+└── tool/              the Python code (standard library only, nothing to install)
+```
+
+Results go to `out/` in the folder you run from.
+
+---
+
+## Steps
+
+### 1. Set up credentials (once)
+
+```bash
+cp .env.example .env
+chmod 600 .env          # Linux / macOS
+```
+
+Edit `.env`:
+
+```
+QUALYS_USER=your_api_user
+QUALYS_PASS=your_password
+QUALYS_POD=us02         # your platform: us01 us02 us03 us04 eu01 eu02 in01 ca01
+```
+
+Not sure of your platform? See https://www.qualys.com/platform-identification/.
+
+### 2. check: test access (read-only, about a minute)
+
+```bash
+./run.sh check
+```
+
+```
+OK    VMDR host detections         readable - hosts with QID 48288 found
+OK    VMDR scan list               readable
+OK    VMDR scanner appliances      readable - 4 appliance(s)
+OK    gateway login                token issued
+OK    CSAM asset search            readable
+OK    TotalAI MCP assets           readable
+OK    TotalAI scanner appliances   3 appliance(s), 2 connected, tags: dc-east, aws-prod
+check passed - next: plan
+```
+
+A `FAIL` line says what is missing. Fix it before you go on. A `WARN` line is optional: see REQUIREMENTS.md.
+
+### 3. plan: find the MCP servers (read-only)
+
+```bash
+./run.sh plan
+```
+
+This writes `out/mcp-<date-time>.csv`, one row per MCP server, and prints a summary table.
+
+| Option | |
+|---|---|
+| `--ids 123,456` / `--ips 10.0.1.5,10.0.2.0-10.0.2.50` | Only these VM host IDs, or IPs / ranges. Default: everything your user can see |
+| `--min-confidence` | `confirmed`, `likely` (default) or `potential`. Rows below it are planned as `skip` |
+| `--appliance NAME` | Use this internal scanner appliance for every private MCP server |
+| `--scanner-tag TAG` | Use any internal appliance with this tag for every private MCP server |
+
+What `plan` does:
+
+1. **Finds hosts.** These are hosts with QID 48288 (MCP Server Detected) or any AI / MCP information-gathering QID.
+2. **Collects evidence** for those hosts:
+   - running processes, Docker containers (image and published ports), listening ports and open TCP services;
+   - CSAM open ports and cloud instance state;
+   - which scanner last scanned the host.
+3. **Rates each MCP server.**
+   - **Confidence:**
+     - `confirmed`: an MCP handshake (QID 48288) in the last 30 days.
+     - `likely`: an MCP process or container, the port is up and the path is known.
+     - `potential`: weaker evidence.
+   - **Exposure:**
+     - `external`: reached on a public address.
+     - `external-unverified`: has a public address, but the port was not reached from outside.
+     - `internal`: private address only.
+4. **Picks the scanner.**
+   - Public MCP servers use the Qualys external scanner.
+   - Private ones use an internal scanner appliance: the one that last scanned the host if it is connected,
+     otherwise one in the same subnet, otherwise one in the same cloud account.
+5. **Checks TotalAI.** MCP servers already in TotalAI are planned as `skip`, so nothing is created twice.
+
+Out of scope:
+- **Terminated cloud instances** are dropped.
+- **Stopped instances** are listed as `skip` with a warning.
+- **Old evidence:** only evidence from the last 30 days counts.
+
+### 4. Review the CSV (optional)
+
+The CSV is ready to apply as planned. To change a row, open it in Excel or any editor and change these columns
+(they are the first ones):
+
+| Column | Values |
+|---|---|
+| `action` | `create`: new TotalAI asset + scan. `rescan`: scan the existing TotalAI asset again. `skip`: leave it out |
+| `name` | TotalAI asset name |
+| `scanner_appliance_name` | One internal appliance; the choices are in `out/<csv name>_appliances.csv` |
+| `scanner_tags` | Or: any internal appliance with this tag (name or ID; several: `tag1,tag2`) |
+
+Common edits:
+- **Scan an asset that is already in TotalAI:** set `action` to `rescan`.
+- **Include a `potential` server:** set `action` to `create`.
+- **Private server with no scanner** (see its `warning`): set `scanner_appliance_name` or `scanner_tags`.
+
+Save it as CSV, with the same name. The other columns are evidence and context, for reading only.
+
+### 5. apply: create the assets and launch the scans
+
+```bash
+./run.sh apply
+```
+
+`apply` uses the newest CSV in `out/` (or name one: `./run.sh apply out/mcp-20261203-101500.csv`).
+
+It lists what it will do and asks before writing anything.
+
+| Option | |
+|---|---|
+| `-y` | Do not ask (for scheduled or scripted runs) |
+| `--wait` | Wait for the scans to finish |
+| `--auth-type` | MCP auth for new assets: `BEARER_TOKEN` (`MCP_BEARER_TOKEN` in `.env`), `API_KEY` (`MCP_API_KEY`) or `BASIC` (`MCP_USERNAME` + `MCP_PASSWORD`) |
+
+For every row with action `create` or `rescan`, `apply` creates the TotalAI MCP asset if needed and launches a scan
+with that row's scanner. It then writes the results into the same CSV:
+
+- **`result`:** `CREATED + SCANNED`, `SCANNED` (rescan), `CREATED`, `FAILED`, `SKIPPED` or `PLANNED`.
+- **IDs and status:** `totalai_asset_id`, `totalai_scan_id`, `scan_status`, `totalai_scanner`.
+- **Errors:** `error` and `warning`.
+
+Running `apply` again is safe. Rows already done are set to `skip` and keep their IDs. If `apply` is interrupted,
+the CSV still records what was created.
+
+Before any write to TotalAI, `apply` re-checks every row:
+- an unknown appliance or tag, or a missing scanner → `skip`, with the reason in `warning`;
+- an MCP server already in TotalAI with `action` set to `create` → `skip` (set `rescan` to scan it).
+
+### 6. status: follow the scans
+
+```bash
+./run.sh status
+```
+
+This refreshes `scan_status`, `scan_date` and `totalai_scanner` in the CSV. To see findings, open the assets in
+TotalAI.
+
+---
+
+## Files in `out/`
+
+| File | |
+|---|---|
+| `mcp-<date-time>.csv` | The only file you edit. One row per MCP server, from plan through apply and status |
+| `mcp-<date-time>.csv.bak` | The previous version, saved each time the CSV is rewritten |
+| `mcp-<date-time>_appliances.csv` | Internal scanner choices: name, TotalAI ID, connected, LAN IP, tags, cloud account, subnets. Written only when there are private MCP servers |
+| `mcp-<date-time>_run.log` | Every run appended: steps, warnings, errors (`grep ' ERROR '`) and every API call. Credentials are never logged |
+
+Each `plan` writes a new CSV, so earlier runs are kept.
+
+---
+
+## Good to know
+
+- **MCP auth.** Scans run without MCP auth unless `apply --auth-type` is used. The `auth` column flags servers where
+  a 401 or OAuth challenge was seen. For those, set the auth on the TotalAI asset in the UI and rescan.
+- **Internal scanner IDs.** TotalAI uses its own appliance IDs. The ID shown in the VMDR appliance list does not work.
+  Use the appliance name, or the ID from `_appliances.csv`.
+- **Scanner history** looks back about 90 days (the VMDR scan list). For older scans the `scanner_note` column says
+  so, and the appliance is matched by subnet or cloud account instead.
+- **`NO_HOST_ALIVE`** on an internal scan means that appliance cannot reach the host. Check routing and firewall /
+  security groups, or choose another appliance or tag, set `action` to `rescan` and apply again.
+- **Run time.** On a large subscription `plan` can take several minutes. Try it on a few hosts first with
+  `--ips` / `--ids`.
+- **Scheduled runs.** `./run.sh plan && ./run.sh apply -y` creates and scans only MCP servers that are new since the
+  last run.
+- **Without the wrappers:** `python3 tool/mcp_detect_to_scan.py <command> --env-file .env ...` works the same way.
+- **More options:** `./run.sh plan --help-all` and `./run.sh apply --help-all`.
+- **Version:** `./run.sh --version`. What changed in each version is in [CHANGELOG.md](CHANGELOG.md). To upgrade,
+  replace the folder but keep `.env` and `out/`.
+
+## Troubleshooting
+
+| Message | Fix |
+|---|---|
+| `no credentials` / `Set QUALYS_USER and QUALYS_PASS` | Create `.env` from `.env.example` |
+| `needs --pod` | Set `QUALYS_POD` in `.env`, or add `--pod us02` |
+| `HTTP 401 - wrong username/password, or no API access` | Check the credentials and that the user has API access |
+| `HTTP 403 - this user has no access to it` | The user lacks that module or permission: see REQUIREMENTS.md |
+| `cannot reach …` | Network / proxy: see REQUIREMENTS.md → Network |
+| `… is not a TotalAI appliance ID or name` | Use a name or ID from `_appliances.csv` |
+| `--scanner-tag …: … not found` | The message lists the tags that exist; tag an appliance in Qualys or pick one of those |
+| `already has applied scans` | Run `plan` again; it writes a new CSV |
+| `Not a terminal` | Add `-y` when running `apply` from a script |
+| `No MCP servers with recent evidence` | Nothing found in the last 30 days for what your user can see |
+
+For support, send the `_run.log` file (it starts with the tool version). It has no credentials, but it does contain host names and IP addresses.

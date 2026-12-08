@@ -1,0 +1,590 @@
+{
+ "reviewed": "2026-11-25",
+ "source": "qualys-kb full KnowledgeBase (485k QIDs, 2190 IG), title+diagnosis search then manual review",
+ "qids": [
+  "48288",
+  "5004519",
+  "48301",
+  "6330148",
+  "45681",
+  "45754",
+  "45772",
+  "45777",
+  "45785",
+  "48318",
+  "45680",
+  "45682",
+  "48276",
+  "51005364",
+  "51005365",
+  "51005334",
+  "51005344",
+  "45689",
+  "45703",
+  "45704",
+  "45733",
+  "45740",
+  "48341",
+  "48366",
+  "48368",
+  "48374",
+  "48373",
+  "48328",
+  "45770",
+  "48314",
+  "45697",
+  "45698",
+  "45716",
+  "45753",
+  "45786",
+  "48367",
+  "45788",
+  "48346",
+  "48375",
+  "48372",
+  "48371",
+  "48382",
+  "45778",
+  "48343",
+  "48358",
+  "45693",
+  "45706",
+  "48023",
+  "48293",
+  "48352",
+  "48370",
+  "45810",
+  "48401",
+  "48402",
+  "48405",
+  "5005960",
+  "5005961",
+  "5005962",
+  "5005963",
+  "5005965",
+  "5005966",
+  "45649",
+  "51005317",
+  "51005324"
+ ],
+ "details": [
+  {
+   "qid": "48288",
+   "group": "MCP",
+   "title": "Model Context Protocol (MCP) Server Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-05-20"
+  },
+  {
+   "qid": "5004519",
+   "group": "MCP",
+   "title": "Model Context Protocol (MCP) SDK Detected",
+   "category": "SCA",
+   "type": "Information Gathered",
+   "published": "2025-07-07"
+  },
+  {
+   "qid": "48301",
+   "group": "MCP",
+   "title": "MCP Inspector Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-07-15"
+  },
+  {
+   "qid": "6330148",
+   "group": "MCP",
+   "title": "MCP info",
+   "category": "AI-LLM",
+   "type": "Information Gathered",
+   "published": "2026-05-22"
+  },
+  {
+   "qid": "45681",
+   "group": "LLM runtime / model server",
+   "title": "Ollama Software Version Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-04-28"
+  },
+  {
+   "qid": "45754",
+   "group": "LLM runtime / model server",
+   "title": "LocalAi Model LLM Detection",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-02-17"
+  },
+  {
+   "qid": "45772",
+   "group": "LLM runtime / model server",
+   "title": "GPT4All AI Application Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-06-01"
+  },
+  {
+   "qid": "45777",
+   "group": "LLM runtime / model server",
+   "title": "LM Studio Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-06-08"
+  },
+  {
+   "qid": "45785",
+   "group": "LLM runtime / model server",
+   "title": "LiteLLM AI Detection",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-07-15"
+  },
+  {
+   "qid": "48318",
+   "group": "LLM runtime / model server",
+   "title": "NVIDIA Triton Inference Server Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-09-18"
+  },
+  {
+   "qid": "45680",
+   "group": "AI models & model files",
+   "title": "AI/ML Model Files Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-06-18"
+  },
+  {
+   "qid": "45682",
+   "group": "AI models & model files",
+   "title": "AI/ML Model Insecure Permissions Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-06-18"
+  },
+  {
+   "qid": "48276",
+   "group": "AI models & model files",
+   "title": "Inference Model Discovery",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2024-12-19"
+  },
+  {
+   "qid": "51005364",
+   "group": "AI models & model files",
+   "title": "List available models and identify currently running models",
+   "category": "Custom QID",
+   "type": "Information Gathered",
+   "published": "2026-10-01"
+  },
+  {
+   "qid": "51005365",
+   "group": "AI models & model files",
+   "title": "List available models and identify currently running models Win",
+   "category": "Custom QID",
+   "type": "Information Gathered",
+   "published": "2026-10-01"
+  },
+  {
+   "qid": "51005334",
+   "group": "AI models & model files",
+   "title": "AI Files on Disk - Windows",
+   "category": "Custom QID",
+   "type": "Information Gathered",
+   "published": "2026-09-25"
+  },
+  {
+   "qid": "51005344",
+   "group": "AI models & model files",
+   "title": "AI Files on Disk - Linux",
+   "category": "Custom QID",
+   "type": "Information Gathered",
+   "published": "2026-09-25"
+  },
+  {
+   "qid": "45689",
+   "group": "AI assistant / chat app",
+   "title": "Claude AI Detection",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-07-01"
+  },
+  {
+   "qid": "45703",
+   "group": "AI assistant / chat app",
+   "title": "Granola AI Software Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-07-09"
+  },
+  {
+   "qid": "45704",
+   "group": "AI assistant / chat app",
+   "title": "OpenAI ChatGPT App Detection",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-07-09"
+  },
+  {
+   "qid": "45733",
+   "group": "AI assistant / chat app",
+   "title": "OpenAI Atlas Browser Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-11-05"
+  },
+  {
+   "qid": "45740",
+   "group": "AI assistant / chat app",
+   "title": "5ire AI Assistant Detection",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-01-05"
+  },
+  {
+   "qid": "48341",
+   "group": "AI assistant / chat app",
+   "title": "DeepChat AI Smart Assistant Detection",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-01-15"
+  },
+  {
+   "qid": "48366",
+   "group": "AI assistant / chat app",
+   "title": "Github Copilot AI Detection",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-05-28"
+  },
+  {
+   "qid": "48368",
+   "group": "AI assistant / chat app",
+   "title": "Microsoft 365 Copilot AI Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-05-08"
+  },
+  {
+   "qid": "48374",
+   "group": "AI assistant / chat app",
+   "title": "Open WebUI AI Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-05-19"
+  },
+  {
+   "qid": "48373",
+   "group": "AI assistant / chat app",
+   "title": "FastGPT AI Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-05-18"
+  },
+  {
+   "qid": "48328",
+   "group": "AI assistant / chat app",
+   "title": "GPT-SoVITS WebUI Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-11-03"
+  },
+  {
+   "qid": "45770",
+   "group": "AI assistant / chat app",
+   "title": "Lovable AI Software Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-05-04"
+  },
+  {
+   "qid": "48314",
+   "group": "AI assistant / chat app",
+   "title": "Tencent Music Entertainment SuperSonic Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-08-28"
+  },
+  {
+   "qid": "45697",
+   "group": "AI coding tool",
+   "title": "Cursor AI Software Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-07-01"
+  },
+  {
+   "qid": "45698",
+   "group": "AI coding tool",
+   "title": "Windsurf Software Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-07-10"
+  },
+  {
+   "qid": "45716",
+   "group": "AI coding tool",
+   "title": "Roo-Code for Visual Studio Code Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-09-15"
+  },
+  {
+   "qid": "45753",
+   "group": "AI coding tool",
+   "title": "OpenCode AI Coding Agent Detection",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-02-25"
+  },
+  {
+   "qid": "45786",
+   "group": "AI coding tool",
+   "title": "Kiro AI IDE Detection",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-07-29"
+  },
+  {
+   "qid": "48367",
+   "group": "AI coding tool",
+   "title": "HKUDS DeepCode Agentic AI Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-05-06"
+  },
+  {
+   "qid": "45788",
+   "group": "AI agent / workflow platform",
+   "title": "AgentGateway Version Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-07-30"
+  },
+  {
+   "qid": "48346",
+   "group": "AI agent / workflow platform",
+   "title": "Clawdbot/Moltbot/OpenClaw Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-01-27"
+  },
+  {
+   "qid": "48375",
+   "group": "AI agent / workflow platform",
+   "title": "OpenClaw Instance Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-05-20"
+  },
+  {
+   "qid": "48372",
+   "group": "AI agent / workflow platform",
+   "title": "JunoClaw Agentic AI Platform Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-06-10"
+  },
+  {
+   "qid": "48371",
+   "group": "AI agent / workflow platform",
+   "title": "Paperclip AI Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-05-13"
+  },
+  {
+   "qid": "48382",
+   "group": "AI agent / workflow platform",
+   "title": "Flyto2 Core AI Agent Framework and Workflow Automation Engine Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-08-10"
+  },
+  {
+   "qid": "45778",
+   "group": "AI agent / workflow platform",
+   "title": "Evomap Evolver AI Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-06-11"
+  },
+  {
+   "qid": "48343",
+   "group": "AI agent / workflow platform",
+   "title": "n8n Instance Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-01-20"
+  },
+  {
+   "qid": "48358",
+   "group": "AI agent / workflow platform",
+   "title": "Langflow AI Detection",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-04-15"
+  },
+  {
+   "qid": "45693",
+   "group": "ML / data science platform",
+   "title": "ZenML AI Version Detection",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-09-04"
+  },
+  {
+   "qid": "45706",
+   "group": "ML / data science platform",
+   "title": "H2O AI Flow Detection",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-07-09"
+  },
+  {
+   "qid": "48023",
+   "group": "ML / data science platform",
+   "title": "Jupyter Notebook Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2019-03-28"
+  },
+  {
+   "qid": "48293",
+   "group": "ML / data science platform",
+   "title": "RapidMiner Server Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2025-07-07"
+  },
+  {
+   "qid": "48352",
+   "group": "ML / data science platform",
+   "title": "MLflow Instance Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-02-24"
+  },
+  {
+   "qid": "48370",
+   "group": "ML / data science platform",
+   "title": "Ray AI Dashboard Detection",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-05-13"
+  },
+  {
+   "qid": "45810",
+   "group": "Offensive AI tool",
+   "title": "PentestGPT Autonomous AI Penetration Testing Tool Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-11-25"
+  },
+  {
+   "qid": "48401",
+   "group": "Offensive AI tool",
+   "title": "ARTEX AI Autonomous Penetration Testing System Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-11-16"
+  },
+  {
+   "qid": "48402",
+   "group": "Offensive AI tool",
+   "title": "CyberStrike AI Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-11-16"
+  },
+  {
+   "qid": "48405",
+   "group": "Offensive AI tool",
+   "title": "Cairn Autonomous AI Penetration Testing Framework Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2026-11-25"
+  },
+  {
+   "qid": "5005960",
+   "group": "AI framework library",
+   "title": "Python (Pip) Package OpenAI Detected",
+   "category": "SCA",
+   "type": "Information Gathered",
+   "published": "2025-11-10"
+  },
+  {
+   "qid": "5005961",
+   "group": "AI framework library",
+   "title": "Python (Pip) Package CrewAI Detected",
+   "category": "SCA",
+   "type": "Information Gathered",
+   "published": "2025-11-10"
+  },
+  {
+   "qid": "5005962",
+   "group": "AI framework library",
+   "title": "Python (Pip) Package LangChain Detected",
+   "category": "SCA",
+   "type": "Information Gathered",
+   "published": "2025-11-10"
+  },
+  {
+   "qid": "5005963",
+   "group": "AI framework library",
+   "title": "Python (Pip) Package LlamaIndex Detected",
+   "category": "SCA",
+   "type": "Information Gathered",
+   "published": "2025-11-10"
+  },
+  {
+   "qid": "5005965",
+   "group": "AI framework library",
+   "title": "Python (Pip) Package AutoGen Detected",
+   "category": "SCA",
+   "type": "Information Gathered",
+   "published": "2025-11-10"
+  },
+  {
+   "qid": "5005966",
+   "group": "AI framework library",
+   "title": "Python (Pip) Package Haystack Detected",
+   "category": "SCA",
+   "type": "Information Gathered",
+   "published": "2025-11-10"
+  },
+  {
+   "qid": "45649",
+   "group": "GPU / AI compute",
+   "title": "Graphics Processing Unit (GPU) Detected",
+   "category": "Information gathering",
+   "type": "Information Gathered",
+   "published": "2024-09-05"
+  },
+  {
+   "qid": "51005317",
+   "group": "AI software running (custom)",
+   "title": "AI Software Running - Windows",
+   "category": "Custom QID",
+   "type": "Information Gathered",
+   "published": "2026-09-25"
+  },
+  {
+   "qid": "51005324",
+   "group": "AI software running (custom)",
+   "title": "AI Software Running - Linux",
+   "category": "Custom QID",
+   "type": "Information Gathered",
+   "published": "2026-09-25"
+  }
+ ],
+ "excluded": {
+  "45386": "CrowdStrike Falcon detection - mentions AI only in its description",
+  "45550": "leaked NVIDIA certificate - a vulnerability check, not AI use",
+  "51005355": "removed by user 2026-11-25 (custom 'Identify AI model files present on the target')",
+  "51005354": "removed by user 2026-11-25 (custom 'Identify AI model files present on the target')"
+ }
+}
