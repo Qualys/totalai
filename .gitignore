@@ -7,6 +7,6 @@ __pycache__/
 *.pyc
 .DS_Store
 ai-inventory.conf
-ai-inventory-csv/ai-inventory-*/
-ai-inventory-csv/ai-inventory-*.zip
-ai-inventory-csv/snapshot.json
+ai-inventory-export/ai-inventory-*/
+ai-inventory-export/ai-inventory-*.zip
+ai-inventory-export/snapshot.json

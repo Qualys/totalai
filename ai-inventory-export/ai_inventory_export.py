@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Entry point for the CSV-only version (no UI): see app/csv_export.py or run with --help."""
+"""Entry point for the export tool (no UI): see app/csv_export.py or run with --help."""
 import sys
 from pathlib import Path
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ai-inventory-csv: the Qualys AI inventory as CSV and JSON files.
+"""ai-inventory-export: the Qualys AI inventory as CSV and JSON files.
 
 Collects from Qualys (read-only: CSAM, VMDR, TotalCloud, TotalAI, Container Security), works out which assets run
 AI, and writes every table as a CSV file: one row per AI asset in 02-assets.csv, plus one file per kind of detail
@@ -8,13 +8,13 @@ cloud AI resources, posture findings, TotalAI, container images, QIDs used). Det
 Address / Asset ID columns, so they join back to 02-assets.csv. 01-summary.csv lists the counts and whether each data
 source succeeded.
 
-  python3 ai_inventory_csv.py                          collect with ./ai-inventory.conf (or .env), write ./ai-inventory-<pod>-<time>/
-  python3 ai_inventory_csv.py --config /etc/ai.conf    platform, credentials and output options from a config file
-  python3 ai_inventory_csv.py --out /data/ai --zip     write the folder and a .zip next to it
-  python3 ai_inventory_csv.py --aibom                  also write ai-bom.cdx.json (CycloneDX 1.6 AI bill of materials)
-  python3 ai_inventory_csv.py --json                   also write ai-assets.json (flat: one record per asset with its findings)
-  python3 ai_inventory_csv.py --json-unclassified      ai-assets.json with an "unclassified" section (seen on AI assets, no AI match)
-  python3 ai_inventory_csv.py --snapshot snap.json     no API calls: export a saved snapshot (from --save-snapshot or the app)
+  python3 ai_inventory_export.py                          collect with ./ai-inventory.conf (or .env), write ./ai-inventory-<pod>-<time>/
+  python3 ai_inventory_export.py --config /etc/ai.conf    platform, credentials and output options from a config file
+  python3 ai_inventory_export.py --out /data/ai --zip     write the folder and a .zip next to it
+  python3 ai_inventory_export.py --aibom                  also write ai-bom.cdx.json (CycloneDX 1.6 AI bill of materials)
+  python3 ai_inventory_export.py --json                   also write ai-assets.json (flat: one record per asset with its findings)
+  python3 ai_inventory_export.py --json-unclassified      ai-assets.json with an "unclassified" section (seen on AI assets, no AI match)
+  python3 ai_inventory_export.py --snapshot snap.json     no API calls: export a saved snapshot (from --save-snapshot or the app)
 
 Platform and credentials: the [qualys] section of the config file (ai-inventory.conf, see ai-inventory.conf.example), or
 QUALYS_POD plus QUALYS_CLIENT_ID / QUALYS_CLIENT_SECRET (or QUALYS_USER / QUALYS_PASS) in .env or the environment.
@@ -58,7 +58,7 @@ OUTPUT_KEYS = {"folder": str, "zip": bool, "aibom": bool, "json": bool, "json_un
                "all_components": bool, "save_snapshot": bool}
 
 
-def load_config(path: str | None) -> tuple[dict, dict]:
+def load_config(path: str | None, output_keys: dict | None = None) -> tuple[dict, dict]:
     """INI config -> ({QUALYS_* env values}, {output options}). Missing file: ({}, {}) unless it was asked for by name."""
     if not path:
         return {}, {}
@@ -77,14 +77,15 @@ def load_config(path: str | None) -> tuple[dict, dict]:
                 raise ValueError(f"{p}: unknown key '{k}' in [qualys] (expected {', '.join(CONFIG_KEYS)})")
             if v.strip():
                 env[CONFIG_KEYS[k]] = v.strip().strip('"').strip("'")
+    keys = output_keys or OUTPUT_KEYS
     out = {}
     if cp.has_section("output"):
         for k in cp.options("output"):
-            if k not in OUTPUT_KEYS:
-                raise ValueError(f"{p}: unknown key '{k}' in [output] (expected {', '.join(OUTPUT_KEYS)})")
+            if k not in keys:
+                raise ValueError(f"{p}: unknown key '{k}' in [output] (expected {', '.join(keys)})")
             if not cp.get("output", k).strip():
                 continue
-            t = OUTPUT_KEYS[k]
+            t = keys[k]
             out[k] = cp.getboolean("output", k) if t is bool else cp.getint("output", k) if t is int else cp.get("output", k).strip()
     if env.get("QUALYS_CLIENT_SECRET") or env.get("QUALYS_PASS"):
         try:
@@ -134,8 +135,8 @@ def write_csvs(snap: dict, out: Path, window: int = 0, all_components: bool = Fa
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="ai-inventory-csv", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--version", action="version", version=f"ai-inventory-csv {__version__}")
+    ap = argparse.ArgumentParser(prog="ai-inventory-export", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"ai-inventory-export {__version__}")
     ap.add_argument("--config", metavar="FILE", help=f"config file with the platform, credentials and output options "
                     f"(default ./{CONFIG_NAME} if present, or $AI_INVENTORY_CONFIG); see {CONFIG_NAME}.example")
     ap.add_argument("--env-file", default=os.environ.get("ENV_FILE") or str(Path.cwd() / ".env"), help="credentials file (default ./.env)")
@@ -172,7 +173,7 @@ def main(argv=None) -> int:
             name, calls = Path(a.snapshot).name, 0
         else:
             q, plat = _client(a.env_file, a.pod, conf_env)
-            _log(f"ai-inventory-csv {__version__}: collecting from {plat} (read-only)")
+            _log(f"ai-inventory-export {__version__}: collecting from {plat} (read-only)")
             snap = collect_mod.collect(q, plat, lambda s, m: _log(f"{s:<11} {m}"))
             snap["version"] = __version__
             snap["catalog"] = catalog.info()

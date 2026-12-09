@@ -1,6 +1,6 @@
-# ai-inventory-csv: find the AI in your Qualys subscription and export it as CSV and JSON
+# ai-inventory-export: find the AI in your Qualys subscription and export it as CSV and JSON
 
-ai-inventory-csv reads your Qualys subscription and works out which assets run AI: AI software and packages, running
+ai-inventory-export reads your Qualys subscription and works out which assets run AI: AI software and packages, running
 AI processes and containers, AI browser extensions and IDE plugins, GPUs, model files, MCP servers, cloud AI services,
 TotalAI models and AI container images. It writes what it finds as CSV files, plus a CycloneDX AI bill of materials
 (AI-BOM) and a flat JSON file with one record per AI asset.
@@ -33,7 +33,7 @@ with it (see [Good to know](#good-to-know)).
 ## Contents
 
 ```
-ai_inventory_csv.py          the script you run
+ai_inventory_export.py          the script you run
 ai-inventory.conf.example    config template: platform, credentials, output options
 .env.example                 alternative: credentials as environment variables
 app/                         collection, classification and export code, and the AI QID / software lists
@@ -47,7 +47,7 @@ CHANGELOG.md                 changes per version
 
 ```bash
 python3 --version              # 3.9 or later (Windows: py --version)
-python3 ai_inventory_csv.py --version
+python3 ai_inventory_export.py --version
 ```
 
 ### 2. Set up the config file (once)
@@ -83,7 +83,7 @@ filled-in file.
 ### 3. Run it
 
 ```bash
-python3 ai_inventory_csv.py
+python3 ai_inventory_export.py
 ```
 
 Progress is printed as it goes, one line per source (`assets ok`, `detections ok` ...). A run takes from a few minutes
@@ -190,7 +190,7 @@ Credentials can also come from `QUALYS_POD`, `QUALYS_CLIENT_ID` / `QUALYS_CLIENT
 Daily at 02:00 with cron, one dated folder per day:
 
 ```
-0 2 * * * cd /opt/ai-inventory-csv && python3 ai_inventory_csv.py --out /data/ai/$(date +\%F) >> run.log 2>&1
+0 2 * * * cd /opt/ai-inventory-export && python3 ai_inventory_export.py --out /data/ai/$(date +\%F) >> run.log 2>&1
 ```
 
 Only the output folder is printed on stdout, so a script can pick it up. Don't point two runs at the same folder at
@@ -242,11 +242,11 @@ HTTP 429, 502, 503 and 504 are retried with back-off. If a source fails, the oth
 
 ## Version
 
-`python3 ai_inventory_csv.py --version` prints the version. Changes per version are in [CHANGELOG.md](CHANGELOG.md)
+`python3 ai_inventory_export.py --version` prints the version. Changes per version are in [CHANGELOG.md](CHANGELOG.md)
 (semver). To upgrade, replace the folder but keep your `ai-inventory.conf`.
 
 ## Author
 
 Yash Jhunjhunwala (Lead SME, Cloud Security)
-Project: ai-inventory-csv
+Project: ai-inventory-export
 Last updated: December 2026

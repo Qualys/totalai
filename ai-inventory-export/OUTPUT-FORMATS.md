@@ -1,6 +1,6 @@
 # AI-BOM and AI asset JSON: output formats
 
-ai-inventory-csv can write the inventory as two JSON files:
+ai-inventory-export can write the inventory as two JSON files:
 
 | File | Format | For |
 |---|---|---|
@@ -12,7 +12,7 @@ the `bom-ref` of the same asset in `ai-bom.cdx.json`. The files are written loca
 
 | Where | AI-BOM | AI asset JSON |
 |---|---|---|
-| Command line | `python3 ai_inventory_csv.py --aibom` | `python3 ai_inventory_csv.py --json` |
+| Command line | `python3 ai_inventory_export.py --aibom` | `python3 ai_inventory_export.py --json` |
 
 ## Contents
 

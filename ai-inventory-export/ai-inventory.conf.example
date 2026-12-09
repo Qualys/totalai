@@ -1,5 +1,5 @@
-# Qualys AI Inventory - CSV-only tool configuration.
-# Copy to ai-inventory.conf (next to ai_inventory_csv.py, or pass --config FILE), fill in, then: chmod 600 ai-inventory.conf
+# Qualys AI Inventory - export tool configuration.
+# Copy to ai-inventory.conf (next to ai_inventory_export.py, or pass --config FILE), fill in, then: chmod 600 ai-inventory.conf
 # Precedence: command-line options > this file > environment variables > .env
 
 [qualys]

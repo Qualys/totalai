@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to ai-inventory-csv. Versions follow semver; `python3 ai_inventory_csv.py --version` prints the
+All notable changes to ai-inventory-export. Versions follow semver; `python3 ai_inventory_export.py --version` prints the
 current one.
 
 ## 1.0.0 (2026-12-09)
