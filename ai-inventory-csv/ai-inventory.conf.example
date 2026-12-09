@@ -1,0 +1,38 @@
+# Qualys AI Inventory - CSV-only tool configuration.
+# Copy to ai-inventory.conf (next to ai_inventory_csv.py, or pass --config FILE), fill in, then: chmod 600 ai-inventory.conf
+# Precedence: command-line options > this file > environment variables > .env
+
+[qualys]
+# Qualys platform: us01 us02 us03 us04 gov01 eu01 eu02 eu03 in01 ca01 ae01 uk01 au01 ksa01
+platform =
+
+# Either an OAuth client (Qualys: My Profile > Auth ID Client Management) ...
+client_id =
+client_secret =
+
+# ... or a Qualys user name and password (a read-only API user is enough)
+username =
+password =
+
+# Only for a private cloud platform: set both base URLs (from Qualys "Identify your Qualys platform") instead of platform
+# api_url =
+# gateway_url =
+
+[output]
+# Output folder (default: ./ai-inventory-<platform>-<YYYYMMDD-HHMMSS>)
+folder =
+# Also write <folder>.zip
+zip = false
+# Also write ai-bom.cdx.json (CycloneDX 1.6 AI bill of materials)
+aibom = true
+# Also write ai-assets.json (flat: one record per AI asset with its findings)
+json = true
+# Add an "unclassified" section to ai-assets.json: processes, extensions and components seen on AI assets
+# that matched no AI pattern (names and counts only)
+json_unclassified = false
+# Only assets seen in the last N days (0 = all, like the Qualys console)
+window_days = 0
+# List every software component on AI assets in the CSVs, not only AI ones
+all_components = false
+# Also keep the raw collected data as snapshot.json (to re-export later with --snapshot, no API calls)
+save_snapshot = false

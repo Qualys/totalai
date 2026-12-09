@@ -1,0 +1,4668 @@
+{
+ "about": "AI software signatures: product, process, container image and package names (by ecosystem) per AI product family. Compiled from public detection content and project pages listed in sources; reviewed against false positives.",
+ "sources": [
+  {
+   "title": "Splunk Security Content - Windows Local LLM Framework Execution (hunting rule, v4)",
+   "url": "https://github.com/splunk/security_content/blob/develop/detections/endpoint/windows_local_llm_framework_execution.yml",
+   "used_for": "Windows process/original-file names: ollama.exe, lmstudio.exe, gpt4all.exe, jan.exe, koboldcpp.exe, kobold.exe, llama-run.exe, nutstudio.exe, oobabooga.exe, text-generation-webui.exe; cmdline keywords huggingface/langchain/transformers"
+  },
+  {
+   "title": "Okta customer-detections sample_osquery_checks (Windows + macOS, ~26 AI tool checks)",
+   "url": "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks",
+   "used_for": "Process/binary names, app bundle names, npm package paths, VS Code extension IDs for AI coding agents, desktop chat apps, local LLM runtimes"
+  },
+  {
+   "title": "Okta blog - Detecting shadow AI agents with advanced posture checks",
+   "url": "https://www.okta.com/blog/threat-intelligence/detecting_shadow_ai_agents_with_advanced_posture_checks/",
+   "used_for": "Tool list and macOS patterns for Cursor, Ollama, Goose, Kiro/Amazon Q"
+  },
+  {
+   "title": "GoogleCloudPlatform/k8s-aibom v1-runtime-patterns.yaml",
+   "url": "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml",
+   "used_for": "Anchored container image patterns for model servers (vLLM, TGI, TEI, Triton, NIM, SGLang, llama.cpp, LocalAI, Ollama, Xinference, LMDeploy, OpenVINO MS, TorchServe, TF Serving, KServe, Ray, LiteLLM, Whisper, Speaches, Infinity, Aphrodite, llm-d, Dynamo)"
+  },
+  {
+   "title": "GoogleCloudPlatform/k8s-aibom vectordb.go",
+   "url": "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/vectordb.go",
+   "used_for": "Vector DB image patterns: qdrant/qdrant, milvusdb/milvus, chromadb/chroma, weaviate, pgvector, vespaengine/vespa"
+  },
+  {
+   "title": "GoogleCloudPlatform/k8s-aibom docs/scraper-heuristics.md",
+   "url": "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/docs/scraper-heuristics.md",
+   "used_for": "Image-name-boundary anchoring rationale (avoid prefix false positives), mirror/registry handling"
+  },
+  {
+   "title": "cisco-ai-defense/aibom (README, builtin_catalog.py, agent_signatures.py, catalog_entries.py)",
+   "url": "https://github.com/cisco-ai-defense/aibom",
+   "used_for": "Agent/LLM framework package + import signatures: langchain, langgraph, llama_index, crewai, autogen/autogen_agentchat, semantic_kernel, haystack, dspy, smolagents, pydantic_ai, openai_agents, strands, a2a_sdk, mcp/FastMCP, vertexai reasoning engines, bedrock agentcore"
+  },
+  {
+   "title": "punkpeye/awesome-mcp-servers README (Aggregators + Frameworks sections)",
+   "url": "https://github.com/punkpeye/awesome-mcp-servers",
+   "used_for": "MCP gateways/proxies/aggregators and MCP frameworks (1mcp/agent, MCPJungle, MetaMCP, mcpproxy-go, magg, pluggedin-mcp-proxy, mcp-hub, Lunar MCPX, FastMCP)"
+  },
+  {
+   "title": "modelcontextprotocol/servers README",
+   "url": "https://github.com/modelcontextprotocol/servers",
+   "used_for": "Reference MCP server package names and official SDK repos per language; archived servers"
+  },
+  {
+   "title": "awesome-selfhosted - Generative Artificial Intelligence (GenAI) section",
+   "url": "https://github.com/awesome-selfhosted/awesome-selfhosted#generative-artificial-intelligence-genai",
+   "used_for": "Self-hosted AI apps: Agenta, AnythingLLM, Khoj, LibreChat, LLM Harbor, LocalAI, Ollama, Onyx, Open-WebUI, Local Deep Research"
+  },
+  {
+   "title": "vince-lam/awesome-local-llms",
+   "url": "https://github.com/vince-lam/awesome-local-llms",
+   "used_for": "Popular local LLM / agent repos (ollama, opencode, n8n, dify, AutoGPT, transformers, unsloth, sherpa-onnx, GPT-SoVITS, openclaw, hermes-agent)"
+  }
+ ],
+ "prefixes": {
+  "npm": [
+   "@modelcontextprotocol/",
+   "@anthropic-ai/",
+   "@ai-sdk/",
+   "@langchain/",
+   "@huggingface/",
+   "@mistralai/",
+   "@google/genai",
+   "@google/generative-ai",
+   "@google-cloud/vertexai",
+   "@pinecone-database/",
+   "@qdrant/",
+   "@lmstudio/",
+   "@openai/",
+   "@llamaindex/",
+   "@xenova/transformers",
+   "@tensorflow/",
+   "@zilliz/milvus",
+   "@azure/openai",
+   "@azure-rest/ai-inference",
+   "@aws-sdk/client-bedrock",
+   "@cohere-ai/",
+   "@vercel/ai",
+   "@mastra/",
+   "@n8n/n8n-nodes-langchain",
+   "@smithery/"
+  ],
+  "go": [
+   "github.com/openai/",
+   "github.com/anthropics/",
+   "github.com/ollama/",
+   "github.com/mark3labs/mcp-go",
+   "github.com/modelcontextprotocol/",
+   "github.com/tmc/langchaingo",
+   "github.com/sashabaranov/go-openai",
+   "github.com/google/generative-ai-go",
+   "google.golang.org/genai",
+   "github.com/metoro-io/mcp-golang",
+   "github.com/ggerganov/",
+   "github.com/ggml-org/",
+   "github.com/qdrant/",
+   "github.com/milvus-io/",
+   "github.com/weaviate/",
+   "github.com/pinecone-io/",
+   "github.com/cohere-ai/",
+   "github.com/aws/aws-sdk-go-v2/service/bedrock"
+  ],
+  "maven": [
+   "dev.langchain4j:",
+   "ai.djl",
+   "org.springframework.ai:",
+   "com.openai:",
+   "com.anthropic:",
+   "io.modelcontextprotocol",
+   "com.google.genai:",
+   "com.google.cloud:google-cloud-vertexai",
+   "io.github.ollama4j:",
+   "org.deeplearning4j:",
+   "org.tensorflow:",
+   "ai.onnxruntime",
+   "com.microsoft.onnxruntime:",
+   "io.qdrant:",
+   "io.milvus:",
+   "io.weaviate:",
+   "software.amazon.awssdk:bedrock"
+  ],
+  "nuget": [
+   "Microsoft.SemanticKernel",
+   "Microsoft.ML",
+   "Microsoft.Extensions.AI",
+   "ModelContextProtocol",
+   "Azure.AI.OpenAI",
+   "Azure.AI.Inference",
+   "OpenAI",
+   "Anthropic",
+   "LLamaSharp",
+   "OllamaSharp",
+   "Microsoft.KernelMemory",
+   "Microsoft.Agents.AI",
+   "TorchSharp",
+   "TensorFlow.NET",
+   "Microsoft.AI.",
+   "Qdrant.Client",
+   "Pinecone.",
+   "AWSSDK.BedrockRuntime",
+   "Mscc.GenerativeAI",
+   "Google.Cloud.AIPlatform"
+  ],
+  "pypi": [
+   "langchain",
+   "llama-index",
+   "llama_index",
+   "langgraph",
+   "langsmith",
+   "mcp-server-",
+   "mcp_server_",
+   "fastmcp",
+   "openai-agents",
+   "google-cloud-aiplatform",
+   "llama-cpp-python",
+   "sentence-transformers",
+   "crewai",
+   "autogen",
+   "pyautogen",
+   "haystack-ai",
+   "semantic-kernel",
+   "vllm",
+   "transformers",
+   "torch",
+   "tensorflow",
+   "keras",
+   "onnxruntime",
+   "nvidia-cudnn",
+   "nvidia-cublas",
+   "nvidia-nccl",
+   "pymilvus",
+   "qdrant-client",
+   "chromadb",
+   "pinecone",
+   "weaviate-client",
+   "litellm",
+   "anthropic",
+   "openai",
+   "mistralai",
+   "cohere",
+   "groq",
+   "huggingface-hub",
+   "huggingface_hub",
+   "tiktoken",
+   "tokenizers",
+   "safetensors",
+   "diffusers",
+   "peft",
+   "trl",
+   "bitsandbytes",
+   "deepspeed",
+   "mlflow",
+   "wandb",
+   "ray"
+  ],
+  "crate": [
+   "candle-",
+   "burn-",
+   "async-openai",
+   "ort",
+   "tch",
+   "rmcp",
+   "llm-",
+   "ollama-rs",
+   "tokenizers",
+   "rust-bert"
+  ],
+  "gem": [
+   "ruby-openai",
+   "langchainrb",
+   "anthropic",
+   "ollama-ai",
+   "ruby_llm",
+   "omniai",
+   "mcp"
+  ]
+ },
+ "families": [
+  {
+   "family": "Ollama",
+   "group": "LLM runtime",
+   "software": [
+    "Ollama"
+   ],
+   "packages": [
+    {
+     "eco": "crate",
+     "name": "ollama-rs"
+    },
+    {
+     "eco": "gem",
+     "name": "ollama-ai"
+    },
+    {
+     "eco": "go",
+     "name": "github.com/ollama/ollama"
+    },
+    {
+     "eco": "maven",
+     "name": "io.github.ollama4j:ollama4j"
+    },
+    {
+     "eco": "npm",
+     "name": "ollama"
+    },
+    {
+     "eco": "nuget",
+     "name": "OllamaSharp"
+    },
+    {
+     "eco": "pypi",
+     "name": "langchain-ollama"
+    },
+    {
+     "eco": "pypi",
+     "name": "ollama"
+    }
+   ],
+   "processes": [
+    "ollama",
+    "ollama app.exe",
+    "ollama-runner",
+    "ollama.exe",
+    "ollama_llama_server"
+   ],
+   "images": [
+    "docker.io/ollama/ollama",
+    "ollama/ollama"
+   ],
+   "not": [],
+   "sources": [
+    "https://ollama.com",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks",
+    "https://github.com/splunk/security_content/blob/develop/detections/endpoint/windows_local_llm_framework_execution.yml",
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml"
+   ]
+  },
+  {
+   "family": "LM Studio",
+   "group": "LLM runtime",
+   "software": [
+    "LM Studio"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@lmstudio/sdk"
+    },
+    {
+     "eco": "pypi",
+     "name": "lmstudio"
+    }
+   ],
+   "processes": [
+    "LM Studio",
+    "lm-studio",
+    "lmstudio",
+    "lmstudio.exe"
+   ],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://lmstudio.ai",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks",
+    "https://github.com/splunk/security_content/blob/develop/detections/endpoint/windows_local_llm_framework_execution.yml"
+   ]
+  },
+  {
+   "family": "GPT4All",
+   "group": "LLM runtime",
+   "software": [
+    "GPT4All"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "gpt4all"
+    },
+    {
+     "eco": "pypi",
+     "name": "gpt4all"
+    }
+   ],
+   "processes": [
+    "gpt4all",
+    "gpt4all.exe"
+   ],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://www.nomic.ai/gpt4all",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks",
+    "https://github.com/splunk/security_content/blob/develop/detections/endpoint/windows_local_llm_framework_execution.yml"
+   ]
+  },
+  {
+   "family": "Jan",
+   "group": "LLM runtime",
+   "software": [
+    "Jan"
+   ],
+   "packages": [],
+   "processes": [
+    "jan.exe"
+   ],
+   "images": [
+    "menloresearch/jan"
+   ],
+   "not": [
+    "jandex",
+    "jansson",
+    "january",
+    "janus",
+    "libjansson"
+   ],
+   "sources": [
+    "https://jan.ai",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks",
+    "https://github.com/splunk/security_content/blob/develop/detections/endpoint/windows_local_llm_framework_execution.yml"
+   ]
+  },
+  {
+   "family": "Msty",
+   "group": "AI apps & assistants",
+   "software": [
+    "Msty",
+    "Msty Studio"
+   ],
+   "packages": [],
+   "processes": [],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://msty.ai"
+   ]
+  },
+  {
+   "family": "llama.cpp",
+   "group": "LLM runtime",
+   "software": [
+    "llama.cpp"
+   ],
+   "packages": [
+    {
+     "eco": "crate",
+     "name": "llama-cpp-2"
+    },
+    {
+     "eco": "crate",
+     "name": "llama_cpp"
+    },
+    {
+     "eco": "go",
+     "name": "github.com/go-skynet/go-llama.cpp"
+    },
+    {
+     "eco": "npm",
+     "name": "node-llama-cpp"
+    },
+    {
+     "eco": "nuget",
+     "name": "LLamaSharp"
+    },
+    {
+     "eco": "nuget",
+     "name": "LLamaSharp.Backend.Cpu"
+    },
+    {
+     "eco": "nuget",
+     "name": "LLamaSharp.Backend.Cuda12"
+    },
+    {
+     "eco": "pypi",
+     "name": "gguf"
+    },
+    {
+     "eco": "pypi",
+     "name": "llama-cpp-python"
+    }
+   ],
+   "processes": [
+    "llama-bench",
+    "llama-cli",
+    "llama-embedding",
+    "llama-quantize",
+    "llama-run",
+    "llama-server",
+    "llama.cpp",
+    "main.exe (llama.cpp)"
+   ],
+   "images": [
+    "ghcr.io/ggerganov/llama.cpp",
+    "ghcr.io/ggml-org/llama.cpp"
+   ],
+   "not": [
+    "alpaca (camelid tools)",
+    "llama (bare)",
+    "llamafile is separate"
+   ],
+   "sources": [
+    "https://github.com/ggml-org/llama.cpp",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks",
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml",
+    "https://github.com/splunk/security_content/blob/develop/detections/endpoint/windows_local_llm_framework_execution.yml"
+   ]
+  },
+  {
+   "family": "llamafile",
+   "group": "LLM runtime",
+   "software": [
+    "llamafile"
+   ],
+   "packages": [],
+   "processes": [
+    "llamafile"
+   ],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://github.com/Mozilla-Ocho/llamafile"
+   ]
+  },
+  {
+   "family": "KoboldCpp",
+   "group": "LLM runtime",
+   "software": [
+    "KoboldCpp"
+   ],
+   "packages": [],
+   "processes": [
+    "kobold.exe",
+    "koboldcpp",
+    "koboldcpp.exe"
+   ],
+   "images": [
+    "koboldai/koboldcpp"
+   ],
+   "not": [
+    "kobold (non-AI)"
+   ],
+   "sources": [
+    "https://github.com/LostRuins/koboldcpp",
+    "https://github.com/splunk/security_content/blob/develop/detections/endpoint/windows_local_llm_framework_execution.yml"
+   ]
+  },
+  {
+   "family": "text-generation-webui (oobabooga)",
+   "group": "AI apps & assistants",
+   "software": [
+    "oobabooga",
+    "text-generation-webui"
+   ],
+   "packages": [],
+   "processes": [
+    "oobabooga.exe",
+    "server.py (text-generation-webui)",
+    "text-generation-webui",
+    "text-generation-webui.exe"
+   ],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://github.com/oobabooga/text-generation-webui",
+    "https://github.com/splunk/security_content/blob/develop/detections/endpoint/windows_local_llm_framework_execution.yml"
+   ]
+  },
+  {
+   "family": "NutStudio",
+   "group": "AI apps & assistants",
+   "software": [
+    "NutStudio"
+   ],
+   "packages": [],
+   "processes": [
+    "nutstudio",
+    "nutstudio.exe"
+   ],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://github.com/splunk/security_content/blob/develop/detections/endpoint/windows_local_llm_framework_execution.yml"
+   ]
+  },
+  {
+   "family": "vLLM",
+   "group": "LLM runtime",
+   "software": [
+    "vLLM"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "vllm"
+    }
+   ],
+   "processes": [
+    "vllm",
+    "vllm serve",
+    "vllm.entrypoints.openai.api_server"
+   ],
+   "images": [
+    "lmcache/vllm-openai",
+    "public.ecr.aws/deep-learning-containers/vllm",
+    "public.ecr.aws/q9t5s3a7/vllm-cpu-release-repo",
+    "rocm/vllm",
+    "us-docker.pkg.dev/vertex-ai/vertex-vision-model-garden-dockers/pytorch-vllm-serve",
+    "vllm/vllm-omni",
+    "vllm/vllm-openai",
+    "vllm/vllm-tpu"
+   ],
+   "not": [
+    "vllm-toolkit (non-vllm/vllm org)"
+   ],
+   "sources": [
+    "https://github.com/vllm-project/vllm",
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml"
+   ]
+  },
+  {
+   "family": "Hugging Face TGI / TEI",
+   "group": "LLM runtime",
+   "software": [
+    "Text Embeddings Inference",
+    "Text Generation Inference"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@huggingface/inference"
+    },
+    {
+     "eco": "pypi",
+     "name": "huggingface-hub"
+    },
+    {
+     "eco": "pypi",
+     "name": "text-generation"
+    }
+   ],
+   "processes": [
+    "text-embeddings-router",
+    "text-generation-launcher",
+    "text-generation-router",
+    "text-generation-server"
+   ],
+   "images": [
+    "ghcr.io/huggingface/text-embeddings-inference",
+    "ghcr.io/huggingface/text-generation-inference",
+    "huggingface/text-generation-inference"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/huggingface/text-generation-inference",
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml"
+   ]
+  },
+  {
+   "family": "NVIDIA Triton / TensorRT-LLM / NIM / Dynamo",
+   "group": "LLM runtime",
+   "software": [
+    "NVIDIA Dynamo",
+    "NVIDIA NIM",
+    "NVIDIA Triton Inference Server",
+    "TensorRT-LLM"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "ai-dynamo"
+    },
+    {
+     "eco": "pypi",
+     "name": "tensorrt-llm"
+    },
+    {
+     "eco": "pypi",
+     "name": "tensorrt_llm"
+    },
+    {
+     "eco": "pypi",
+     "name": "tritonclient"
+    }
+   ],
+   "processes": [
+    "dynamo",
+    "tritonserver",
+    "trtllm-build",
+    "trtllm-serve"
+   ],
+   "images": [
+    "nvcr.io/nim/*",
+    "nvcr.io/nvidia/ai-dynamo/sglang-runtime",
+    "nvcr.io/nvidia/ai-dynamo/tensorrtllm-runtime",
+    "nvcr.io/nvidia/ai-dynamo/vllm-runtime",
+    "nvcr.io/nvidia/tensorrt-llm/release",
+    "nvcr.io/nvidia/tritonserver"
+   ],
+   "not": [
+    "dynamo (Amazon DynamoDB tools)",
+    "nvcr.io/nvidia/tensorrt-llm/devel (toolchain, not server)",
+    "triton (pypi compiler is AI but not a server)"
+   ],
+   "sources": [
+    "https://github.com/triton-inference-server/server",
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml"
+   ]
+  },
+  {
+   "family": "SGLang",
+   "group": "LLM runtime",
+   "software": [
+    "SGLang"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "sglang"
+    },
+    {
+     "eco": "pypi",
+     "name": "sglang-router"
+    }
+   ],
+   "processes": [
+    "sglang",
+    "sglang.launch_server",
+    "sglang_router"
+   ],
+   "images": [
+    "lmsysorg/sglang",
+    "lmsysorg/sglang-router"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/sgl-project/sglang",
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml"
+   ]
+  },
+  {
+   "family": "LocalAI",
+   "group": "LLM runtime",
+   "software": [
+    "LocalAI"
+   ],
+   "packages": [
+    {
+     "eco": "go",
+     "name": "github.com/mudler/LocalAI"
+    }
+   ],
+   "processes": [
+    "local-ai",
+    "localai"
+   ],
+   "images": [
+    "localai/localai",
+    "quay.io/go-skynet/local-ai"
+   ],
+   "not": [],
+   "sources": [
+    "https://localai.io",
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml",
+    "https://github.com/awesome-selfhosted/awesome-selfhosted#generative-artificial-intelligence-genai"
+   ]
+  },
+  {
+   "family": "Xinference",
+   "group": "LLM runtime",
+   "software": [
+    "Xorbits Inference"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "xinference"
+    }
+   ],
+   "processes": [
+    "xinference",
+    "xinference-local",
+    "xinference-supervisor",
+    "xinference-worker"
+   ],
+   "images": [
+    "xprobe/xinference"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/xorbitsai/inference",
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml"
+   ]
+  },
+  {
+   "family": "LMDeploy",
+   "group": "LLM runtime",
+   "software": [
+    "LMDeploy"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "lmdeploy"
+    }
+   ],
+   "processes": [
+    "lmdeploy"
+   ],
+   "images": [
+    "openmmlab/lmdeploy"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/InternLM/lmdeploy",
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml"
+   ]
+  },
+  {
+   "family": "Aphrodite Engine",
+   "group": "LLM runtime",
+   "software": [
+    "Aphrodite Engine"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "aphrodite-engine"
+    }
+   ],
+   "processes": [
+    "aphrodite"
+   ],
+   "images": [
+    "alpindale/aphrodite-openai"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml"
+   ]
+  },
+  {
+   "family": "FastChat",
+   "group": "LLM runtime",
+   "software": [
+    "FastChat"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "fschat"
+    }
+   ],
+   "processes": [
+    "fastchat.serve.controller",
+    "fastchat.serve.model_worker",
+    "fastchat.serve.openai_api_server"
+   ],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://github.com/lm-sys/FastChat"
+   ]
+  },
+  {
+   "family": "llm-d",
+   "group": "LLM runtime",
+   "software": [
+    "llm-d"
+   ],
+   "packages": [],
+   "processes": [],
+   "images": [
+    "ghcr.io/llm-d/llm-d-cpu",
+    "ghcr.io/llm-d/llm-d-cuda",
+    "ghcr.io/llm-d/llm-d-rocm",
+    "ghcr.io/llm-d/llm-d-xpu"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml"
+   ]
+  },
+  {
+   "family": "Model serving (TorchServe / TF Serving / OpenVINO MS / KServe / Seldon / BentoML)",
+   "group": "LLM runtime",
+   "software": [
+    "BentoML",
+    "KServe",
+    "OpenVINO Model Server",
+    "Seldon Core",
+    "TensorFlow Serving",
+    "TorchServe"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "bentoml"
+    },
+    {
+     "eco": "pypi",
+     "name": "kserve"
+    },
+    {
+     "eco": "pypi",
+     "name": "mlserver"
+    },
+    {
+     "eco": "pypi",
+     "name": "ray[serve]"
+    },
+    {
+     "eco": "pypi",
+     "name": "tensorflow-serving-api"
+    },
+    {
+     "eco": "pypi",
+     "name": "torch-model-archiver"
+    },
+    {
+     "eco": "pypi",
+     "name": "torchserve"
+    }
+   ],
+   "processes": [
+    "bentoml",
+    "mlserver",
+    "ovms",
+    "tensorflow_model_server",
+    "torchserve"
+   ],
+   "images": [
+    "kserve/huggingfaceserver",
+    "kserve/lgbserver",
+    "kserve/paddleserver",
+    "kserve/pmmlserver",
+    "kserve/sklearnserver",
+    "kserve/xgbserver",
+    "openvino/model_server",
+    "pytorch/torchserve",
+    "seldonio/mlserver",
+    "seldonio/seldon-core-operator",
+    "tensorflow/serving"
+   ],
+   "not": [
+    "kserve/kserve-controller (infra)"
+   ],
+   "sources": [
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml"
+   ]
+  },
+  {
+   "family": "Infinity embedding server",
+   "group": "LLM runtime",
+   "software": [
+    "Infinity"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "infinity-emb"
+    }
+   ],
+   "processes": [
+    "infinity_emb"
+   ],
+   "images": [
+    "michaelf34/infinity"
+   ],
+   "not": [
+    "infinity (generic word / Infinity DB)"
+   ],
+   "sources": [
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml"
+   ]
+  },
+  {
+   "family": "Docker Model Runner / Foundry Local / MLX",
+   "group": "LLM runtime",
+   "software": [
+    "Docker Model Runner",
+    "Foundry Local",
+    "MLX"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "mlx"
+    },
+    {
+     "eco": "pypi",
+     "name": "mlx-lm"
+    },
+    {
+     "eco": "pypi",
+     "name": "mlx-vlm"
+    }
+   ],
+   "processes": [
+    "foundry",
+    "mlx_lm.server",
+    "model-runner"
+   ],
+   "images": [
+    "docker/model-runner"
+   ],
+   "not": [
+    "foundry (Foundry VTT / Foundry Nuke / forge-foundry)"
+   ],
+   "sources": [
+    "https://learn.microsoft.com/azure/ai-foundry/foundry-local/",
+    "https://github.com/ml-explore/mlx"
+   ]
+  },
+  {
+   "family": "Mistral.rs / Candle (Rust inference)",
+   "group": "LLM runtime",
+   "software": [
+    "mistral.rs"
+   ],
+   "packages": [
+    {
+     "eco": "crate",
+     "name": "burn"
+    },
+    {
+     "eco": "crate",
+     "name": "candle-core"
+    },
+    {
+     "eco": "crate",
+     "name": "candle-nn"
+    },
+    {
+     "eco": "crate",
+     "name": "candle-transformers"
+    },
+    {
+     "eco": "crate",
+     "name": "fastembed"
+    },
+    {
+     "eco": "crate",
+     "name": "kalosm"
+    },
+    {
+     "eco": "crate",
+     "name": "mistralrs"
+    },
+    {
+     "eco": "crate",
+     "name": "ort"
+    },
+    {
+     "eco": "crate",
+     "name": "rust-bert"
+    },
+    {
+     "eco": "crate",
+     "name": "tch"
+    },
+    {
+     "eco": "crate",
+     "name": "tract-onnx"
+    }
+   ],
+   "processes": [
+    "mistralrs-server"
+   ],
+   "images": [],
+   "not": [
+    "burn (generic word)",
+    "ort (common abbreviation)"
+   ],
+   "sources": [
+    "https://github.com/huggingface/candle"
+   ]
+  },
+  {
+   "family": "Ray / Ray Serve",
+   "group": "ML platforms",
+   "software": [
+    "Ray"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "ray"
+    }
+   ],
+   "processes": [
+    "dashboard.py (ray)",
+    "gcs_server",
+    "ray::IDLE",
+    "raylet"
+   ],
+   "images": [
+    "rayproject/ray",
+    "rayproject/ray-ml"
+   ],
+   "not": [
+    "Raymond",
+    "array",
+    "aws-xray-daemon",
+    "gray",
+    "ray-tracer",
+    "raycast",
+    "rayon",
+    "x-ray",
+    "xray"
+   ],
+   "sources": [
+    "https://github.com/ray-project/ray",
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml"
+   ]
+  },
+  {
+   "family": "ChatGPT desktop",
+   "group": "AI apps & assistants",
+   "software": [
+    "ChatGPT",
+    "ChatGPT Atlas"
+   ],
+   "packages": [],
+   "processes": [
+    "ChatGPT",
+    "ChatGPT.exe"
+   ],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://openai.com/chatgpt/desktop/",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks"
+   ]
+  },
+  {
+   "family": "Claude desktop",
+   "group": "AI apps & assistants",
+   "software": [
+    "Claude"
+   ],
+   "packages": [],
+   "processes": [
+    "claude.exe (Desktop)"
+   ],
+   "images": [],
+   "not": [
+    "claude-mem etc. are add-ons; 'Claudette', 'Claude Monet' names"
+   ],
+   "sources": [
+    "https://claude.ai/download",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks"
+   ]
+  },
+  {
+   "family": "Microsoft Copilot",
+   "group": "AI apps & assistants",
+   "software": [
+    "Copilot",
+    "Microsoft 365 Copilot",
+    "Microsoft Copilot"
+   ],
+   "packages": [],
+   "processes": [
+    "Microsoft.Copilot.exe"
+   ],
+   "images": [],
+   "not": [
+    "copilot-language-server is GitHub Copilot (coding)"
+   ],
+   "sources": [
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks"
+   ]
+  },
+  {
+   "family": "Perplexity / Grok / Meta AI / Poe / Gemini desktop",
+   "group": "AI apps & assistants",
+   "software": [
+    "Comet",
+    "Grok",
+    "Meta AI",
+    "Perplexity",
+    "Poe"
+   ],
+   "packages": [],
+   "processes": [
+    "Grok Bot",
+    "Meta AI",
+    "Perplexity",
+    "Poe",
+    "grok-bot"
+   ],
+   "images": [],
+   "not": [
+    "Comet (comet-ml / ML experiment tracking; CometChat)",
+    "grok (Elastic/Logstash grok patterns, grok exporter)",
+    "poe (generic)"
+   ],
+   "sources": [
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks"
+   ]
+  },
+  {
+   "family": "AnythingLLM",
+   "group": "AI apps & assistants",
+   "software": [
+    "AnythingLLM"
+   ],
+   "packages": [],
+   "processes": [
+    "AnythingLLM",
+    "anythingllm",
+    "anythingllm-desktop"
+   ],
+   "images": [
+    "mintplexlabs/anythingllm"
+   ],
+   "not": [],
+   "sources": [
+    "https://anythingllm.com",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks",
+    "https://github.com/awesome-selfhosted/awesome-selfhosted#generative-artificial-intelligence-genai"
+   ]
+  },
+  {
+   "family": "Open WebUI",
+   "group": "AI apps & assistants",
+   "software": [
+    "Open WebUI"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "open-webui"
+    }
+   ],
+   "processes": [
+    "open-webui"
+   ],
+   "images": [
+    "ghcr.io/open-webui/open-webui"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/open-webui/open-webui",
+    "https://github.com/awesome-selfhosted/awesome-selfhosted#generative-artificial-intelligence-genai"
+   ]
+  },
+  {
+   "family": "LibreChat",
+   "group": "AI apps & assistants",
+   "software": [
+    "LibreChat"
+   ],
+   "packages": [],
+   "processes": [],
+   "images": [
+    "ghcr.io/danny-avila/librechat",
+    "librechat/librechat"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/danny-avila/LibreChat",
+    "https://github.com/awesome-selfhosted/awesome-selfhosted#generative-artificial-intelligence-genai"
+   ]
+  },
+  {
+   "family": "LobeChat / NextChat / Chatbox / Cherry Studio",
+   "group": "AI apps & assistants",
+   "software": [
+    "Chatbox",
+    "Cherry Studio",
+    "LobeChat",
+    "LobeHub",
+    "NextChat"
+   ],
+   "packages": [],
+   "processes": [
+    "Chatbox",
+    "Cherry Studio"
+   ],
+   "images": [
+    "lobehub/lobe-chat",
+    "yidadaa/chatgpt-next-web"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/lobehub/lobe-chat",
+    "https://github.com/ChatGPTNextWeb/NextChat"
+   ]
+  },
+  {
+   "family": "Khoj / Onyx / Local Deep Research / Harbor",
+   "group": "AI apps & assistants",
+   "software": [
+    "Harbor",
+    "Khoj",
+    "Local Deep Research",
+    "Onyx"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "khoj"
+    },
+    {
+     "eco": "pypi",
+     "name": "local-deep-research"
+    }
+   ],
+   "processes": [
+    "khoj"
+   ],
+   "images": [
+    "ghcr.io/khoj-ai/khoj",
+    "onyxdotapp/onyx-backend",
+    "onyxdotapp/onyx-web-server"
+   ],
+   "not": [
+    "Harbor (CNCF container registry goharbor/*)",
+    "Onyx (generic)"
+   ],
+   "sources": [
+    "https://github.com/awesome-selfhosted/awesome-selfhosted#generative-artificial-intelligence-genai"
+   ]
+  },
+  {
+   "family": "SillyTavern / Backyard AI",
+   "group": "AI apps & assistants",
+   "software": [
+    "Backyard AI",
+    "Faraday",
+    "SillyTavern"
+   ],
+   "packages": [],
+   "processes": [
+    "SillyTavern"
+   ],
+   "images": [
+    "ghcr.io/sillytavern/sillytavern"
+   ],
+   "not": [
+    "faraday (Ruby HTTP gem)"
+   ],
+   "sources": [
+    "https://github.com/SillyTavern/SillyTavern"
+   ]
+  },
+  {
+   "family": "Mac LLM clients (Enchanted, Ollamac, BoltAI, MindMac)",
+   "group": "AI apps & assistants",
+   "software": [
+    "BoltAI",
+    "Enchanted",
+    "MindMac",
+    "Ollamac"
+   ],
+   "packages": [],
+   "processes": [
+    "BoltAI",
+    "Enchanted",
+    "MindMac",
+    "Ollamac"
+   ],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://github.com/gluonfield/enchanted"
+   ]
+  },
+  {
+   "family": "Vendor local AI suites (ChatRTX, AI Workbench, AI Playground, GAIA)",
+   "group": "AI apps & assistants",
+   "software": [
+    "AMD GAIA",
+    "Intel AI Playground",
+    "NVIDIA AI Workbench",
+    "NVIDIA ChatRTX"
+   ],
+   "packages": [],
+   "processes": [
+    "ChatRTX",
+    "nvwb"
+   ],
+   "images": [],
+   "not": [
+    "gaia (generic)"
+   ],
+   "sources": [
+    "https://www.nvidia.com/en-us/ai-on-rtx/chatrtx/"
+   ]
+  },
+  {
+   "family": "PrivateGPT / h2oGPT / Lollms",
+   "group": "AI apps & assistants",
+   "software": [
+    "LoLLMs",
+    "PrivateGPT",
+    "h2oGPT"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "lollms"
+    },
+    {
+     "eco": "pypi",
+     "name": "private-gpt"
+    }
+   ],
+   "processes": [
+    "lollms",
+    "lollms-webui"
+   ],
+   "images": [
+    "zylonai/private-gpt"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/zylon-ai/private-gpt"
+   ]
+  },
+  {
+   "family": "OpenClaw / Hermes agent / Muse / Kimi",
+   "group": "AI apps & assistants",
+   "software": [
+    "Muse",
+    "OpenClaw"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "openclaw"
+    }
+   ],
+   "processes": [
+    "muse",
+    "muse-bin",
+    "openclaw"
+   ],
+   "images": [],
+   "not": [
+    "muse (MuseScore, MUSE music tools)"
+   ],
+   "sources": [
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks",
+    "https://github.com/vince-lam/awesome-local-llms"
+   ]
+  },
+  {
+   "family": "Dictation AI (MacWhisper, Superwhisper, Wispr Flow)",
+   "group": "AI apps & assistants",
+   "software": [
+    "MacWhisper",
+    "Wispr Flow",
+    "superwhisper"
+   ],
+   "packages": [],
+   "processes": [
+    "MacWhisper",
+    "Wispr Flow",
+    "superwhisper"
+   ],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://goodsnooze.gumroad.com/l/macwhisper"
+   ]
+  },
+  {
+   "family": "Cursor",
+   "group": "AI coding tools",
+   "software": [
+    "Cursor"
+   ],
+   "packages": [],
+   "processes": [
+    "cursor.exe"
+   ],
+   "images": [],
+   "not": [
+    "cursor-theme",
+    "libXcursor",
+    "libxcursor",
+    "mouse cursor packs",
+    "pdns-recursor",
+    "xcursor-themes"
+   ],
+   "sources": [
+    "https://cursor.com",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks",
+    "https://www.okta.com/blog/threat-intelligence/detecting_shadow_ai_agents_with_advanced_posture_checks/"
+   ]
+  },
+  {
+   "family": "Windsurf / Codeium",
+   "group": "AI coding tools",
+   "software": [
+    "Codeium",
+    "Windsurf"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@codeium/cli"
+    }
+   ],
+   "processes": [
+    "Windsurf",
+    "language_server_macos_arm",
+    "language_server_windows_x64.exe",
+    "windsurf"
+   ],
+   "images": [],
+   "not": [
+    "windsurf (sport apps)"
+   ],
+   "sources": [
+    "https://windsurf.com",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks"
+   ]
+  },
+  {
+   "family": "Kiro / Amazon Q Developer",
+   "group": "AI coding tools",
+   "software": [
+    "Amazon Q",
+    "Kiro"
+   ],
+   "packages": [],
+   "processes": [
+    "amazon-q",
+    "kiro-cli",
+    "qchat"
+   ],
+   "images": [],
+   "not": [
+    "q (single-letter, kdb+/q, other CLIs)"
+   ],
+   "sources": [
+    "https://kiro.dev",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks",
+    "https://www.okta.com/blog/threat-intelligence/detecting_shadow_ai_agents_with_advanced_posture_checks/"
+   ]
+  },
+  {
+   "family": "Zed / Trae / Void / PearAI / Augment",
+   "group": "AI coding tools",
+   "software": [
+    "Augment Code",
+    "PearAI",
+    "Trae",
+    "Void",
+    "Zed"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@augmentcode/auggie"
+    }
+   ],
+   "processes": [
+    "PearAI",
+    "auggie"
+   ],
+   "images": [],
+   "not": [
+    "void (Void Linux, voidtools Everything)",
+    "zed (ZFS event daemon 'zed' on Linux!)"
+   ],
+   "sources": [
+    "https://zed.dev",
+    "https://www.trae.ai",
+    "https://voideditor.com",
+    "https://trypear.ai"
+   ]
+  },
+  {
+   "family": "Claude Code",
+   "group": "AI coding tools",
+   "software": [
+    "Claude Code"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@anthropic-ai/claude-agent-sdk"
+    },
+    {
+     "eco": "npm",
+     "name": "@anthropic-ai/claude-code"
+    },
+    {
+     "eco": "pypi",
+     "name": "claude-agent-sdk"
+    },
+    {
+     "eco": "pypi",
+     "name": "claude-code-sdk"
+    }
+   ],
+   "processes": [],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://docs.claude.com/en/docs/claude-code",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks"
+   ]
+  },
+  {
+   "family": "OpenAI Codex CLI",
+   "group": "AI coding tools",
+   "software": [
+    "Codex"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@openai/codex"
+    }
+   ],
+   "processes": [
+    "codex.exe"
+   ],
+   "images": [],
+   "not": [
+    "codex (Codex Office/ other non-AI tools)"
+   ],
+   "sources": [
+    "https://github.com/openai/codex",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks"
+   ]
+  },
+  {
+   "family": "Gemini CLI",
+   "group": "AI coding tools",
+   "software": [
+    "Gemini CLI"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@google/gemini-cli"
+    }
+   ],
+   "processes": [
+    "gemini-cli",
+    "gemini.exe"
+   ],
+   "images": [],
+   "not": [
+    "gemini (Gemini crypto exchange app, Gemini protocol clients)"
+   ],
+   "sources": [
+    "https://github.com/google-gemini/gemini-cli",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks"
+   ]
+  },
+  {
+   "family": "GitHub Copilot",
+   "group": "AI coding tools",
+   "software": [
+    "GitHub Copilot"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@github/copilot"
+    },
+    {
+     "eco": "npm",
+     "name": "@github/copilot-language-server"
+    }
+   ],
+   "processes": [
+    "copilot-agent",
+    "copilot-language-server"
+   ],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://github.com/features/copilot",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks"
+   ]
+  },
+  {
+   "family": "Aider",
+   "group": "AI coding tools",
+   "software": [
+    "Aider"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "aider-chat"
+    },
+    {
+     "eco": "pypi",
+     "name": "aider-install"
+    }
+   ],
+   "processes": [
+    "aider.exe"
+   ],
+   "images": [
+    "paulgauthier/aider"
+   ],
+   "not": [],
+   "sources": [
+    "https://aider.chat",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks"
+   ]
+  },
+  {
+   "family": "Goose",
+   "group": "AI coding tools",
+   "software": [
+    "Goose"
+   ],
+   "packages": [],
+   "processes": [
+    "goosed"
+   ],
+   "images": [],
+   "not": [
+    "goose (pressly/goose DB migration tool!)",
+    "mongoose"
+   ],
+   "sources": [
+    "https://github.com/block/goose",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks",
+    "https://www.okta.com/blog/threat-intelligence/detecting_shadow_ai_agents_with_advanced_posture_checks/"
+   ]
+  },
+  {
+   "family": "OpenCode",
+   "group": "AI coding tools",
+   "software": [
+    "OpenCode"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "opencode-ai"
+    }
+   ],
+   "processes": [
+    "opencode",
+    "opencode.exe"
+   ],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://opencode.ai",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks"
+   ]
+  },
+  {
+   "family": "Kimi Code / Qwen Code",
+   "group": "AI coding tools",
+   "software": [
+    "Kimi Code",
+    "Qwen Code"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@moonshot-ai/kimi-code"
+    },
+    {
+     "eco": "npm",
+     "name": "@qwen-code/qwen-code"
+    }
+   ],
+   "processes": [
+    "kimi",
+    "kimi-code",
+    "qwen"
+   ],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks"
+   ]
+  },
+  {
+   "family": "Continue",
+   "group": "AI coding tools",
+   "software": [
+    "Continue"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@continuedev/config-yaml"
+    }
+   ],
+   "processes": [
+    "continue-binary",
+    "continue-binary.exe"
+   ],
+   "images": [],
+   "not": [
+    "continue (generic word, shell keyword)"
+   ],
+   "sources": [
+    "https://continue.dev",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks"
+   ]
+  },
+  {
+   "family": "Cline / Roo Code / Kilo Code",
+   "group": "AI coding tools",
+   "software": [
+    "Cline",
+    "Kilo Code",
+    "Roo Code"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "cline"
+    }
+   ],
+   "processes": [],
+   "images": [],
+   "not": [
+    "cline (generic substring of 'incline','decline')",
+    "roo"
+   ],
+   "sources": [
+    "https://cline.bot",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks"
+   ]
+  },
+  {
+   "family": "Tabnine / Supermaven / Sourcegraph Cody / Tabby",
+   "group": "AI coding tools",
+   "software": [
+    "Cody",
+    "Supermaven",
+    "Tabby",
+    "Tabnine"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@sourcegraph/cody"
+    }
+   ],
+   "processes": [
+    "TabNine",
+    "cody-agent",
+    "supermaven-binary",
+    "tabby",
+    "tabnine"
+   ],
+   "images": [
+    "tabbyml/tabby"
+   ],
+   "not": [
+    "cody (generic name)",
+    "tabby (Tabby terminal by Eugeny)"
+   ],
+   "sources": [
+    "https://www.tabnine.com",
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks"
+   ]
+  },
+  {
+   "family": "Open Interpreter / AutoGPT / OpenHands",
+   "group": "AI coding tools",
+   "software": [
+    "AutoGPT",
+    "Open Interpreter",
+    "OpenHands"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "autogpt-platform-backend"
+    },
+    {
+     "eco": "pypi",
+     "name": "open-interpreter"
+    },
+    {
+     "eco": "pypi",
+     "name": "openhands-ai"
+    }
+   ],
+   "processes": [
+    "interpreter"
+   ],
+   "images": [
+    "docker.all-hands.dev/all-hands-ai/openhands",
+    "ghcr.io/all-hands-ai/openhands",
+    "significantgravitas/auto-gpt"
+   ],
+   "not": [
+    "interpreter (generic)"
+   ],
+   "sources": [
+    "https://github.com/All-Hands-AI/OpenHands",
+    "https://github.com/vince-lam/awesome-local-llms"
+   ]
+  },
+  {
+   "family": "AI IDE extensions (VS Code / JetBrains IDs)",
+   "group": "AI coding tools",
+   "software": [
+    "JetBrains AI Assistant",
+    "Junie"
+   ],
+   "packages": [],
+   "processes": [],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://github.com/okta/customer-detections/tree/master/sample_osquery_checks"
+   ]
+  },
+  {
+   "family": "MCP SDKs",
+   "group": "MCP & agents",
+   "software": [],
+   "packages": [
+    {
+     "eco": "crate",
+     "name": "rmcp"
+    },
+    {
+     "eco": "gem",
+     "name": "fast-mcp"
+    },
+    {
+     "eco": "gem",
+     "name": "mcp"
+    },
+    {
+     "eco": "go",
+     "name": "github.com/mark3labs/mcp-go"
+    },
+    {
+     "eco": "go",
+     "name": "github.com/metoro-io/mcp-golang"
+    },
+    {
+     "eco": "go",
+     "name": "github.com/modelcontextprotocol/go-sdk"
+    },
+    {
+     "eco": "maven",
+     "name": "io.modelcontextprotocol.sdk:mcp"
+    },
+    {
+     "eco": "npm",
+     "name": "@modelcontextprotocol/sdk"
+    },
+    {
+     "eco": "npm",
+     "name": "fastmcp"
+    },
+    {
+     "eco": "nuget",
+     "name": "ModelContextProtocol"
+    },
+    {
+     "eco": "nuget",
+     "name": "ModelContextProtocol.AspNetCore"
+    },
+    {
+     "eco": "pypi",
+     "name": "fastmcp"
+    },
+    {
+     "eco": "pypi",
+     "name": "mcp"
+    }
+   ],
+   "processes": [
+    "fastmcp"
+   ],
+   "images": [],
+   "not": [
+    "Minecraft MCP (Mod Coder Pack)",
+    "libXdmcp",
+    "libxdmcp",
+    "mcp23017 (I2C chip libs)",
+    "mcpp (C preprocessor)",
+    "xdmcp"
+   ],
+   "sources": [
+    "https://github.com/modelcontextprotocol/servers",
+    "https://github.com/punkpeye/awesome-mcp-servers",
+    "https://github.com/cisco-ai-defense/aibom"
+   ]
+  },
+  {
+   "family": "MCP reference servers",
+   "group": "MCP & agents",
+   "software": [],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@brave/brave-search-mcp-server"
+    },
+    {
+     "eco": "npm",
+     "name": "@modelcontextprotocol/server-brave-search"
+    },
+    {
+     "eco": "npm",
+     "name": "@modelcontextprotocol/server-everything"
+    },
+    {
+     "eco": "npm",
+     "name": "@modelcontextprotocol/server-filesystem"
+    },
+    {
+     "eco": "npm",
+     "name": "@modelcontextprotocol/server-github"
+    },
+    {
+     "eco": "npm",
+     "name": "@modelcontextprotocol/server-memory"
+    },
+    {
+     "eco": "npm",
+     "name": "@modelcontextprotocol/server-postgres"
+    },
+    {
+     "eco": "npm",
+     "name": "@modelcontextprotocol/server-puppeteer"
+    },
+    {
+     "eco": "npm",
+     "name": "@modelcontextprotocol/server-sequential-thinking"
+    },
+    {
+     "eco": "npm",
+     "name": "@modelcontextprotocol/server-slack"
+    },
+    {
+     "eco": "pypi",
+     "name": "mcp-server-fetch"
+    },
+    {
+     "eco": "pypi",
+     "name": "mcp-server-git"
+    },
+    {
+     "eco": "pypi",
+     "name": "mcp-server-sqlite"
+    },
+    {
+     "eco": "pypi",
+     "name": "mcp-server-time"
+    }
+   ],
+   "processes": [
+    "mcp-server-everything",
+    "mcp-server-fetch",
+    "mcp-server-filesystem",
+    "mcp-server-git",
+    "mcp-server-memory",
+    "mcp-server-time"
+   ],
+   "images": [
+    "mcp/fetch",
+    "mcp/filesystem",
+    "mcp/git",
+    "mcp/github",
+    "mcp/memory",
+    "mcp/postgres",
+    "mcp/puppeteer",
+    "mcp/sequentialthinking",
+    "mcp/time"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/modelcontextprotocol/servers"
+   ]
+  },
+  {
+   "family": "Vendor MCP servers",
+   "group": "MCP & agents",
+   "software": [],
+   "packages": [
+    {
+     "eco": "go",
+     "name": "github.com/github/github-mcp-server"
+    },
+    {
+     "eco": "npm",
+     "name": "@azure/mcp"
+    },
+    {
+     "eco": "npm",
+     "name": "@cloudflare/mcp-server-cloudflare"
+    },
+    {
+     "eco": "npm",
+     "name": "@notionhq/notion-mcp-server"
+    },
+    {
+     "eco": "npm",
+     "name": "@playwright/mcp"
+    },
+    {
+     "eco": "npm",
+     "name": "@sentry/mcp-server"
+    },
+    {
+     "eco": "npm",
+     "name": "@supabase/mcp-server-supabase"
+    },
+    {
+     "eco": "npm",
+     "name": "@upstash/context7-mcp"
+    },
+    {
+     "eco": "pypi",
+     "name": "awslabs.aws-documentation-mcp-server"
+    },
+    {
+     "eco": "pypi",
+     "name": "awslabs.core-mcp-server"
+    }
+   ],
+   "processes": [
+    "github-mcp-server",
+    "mcp-server-playwright"
+   ],
+   "images": [
+    "ghcr.io/github/github-mcp-server",
+    "mcp/playwright"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/github/github-mcp-server",
+    "https://github.com/awslabs/mcp",
+    "https://github.com/punkpeye/awesome-mcp-servers"
+   ]
+  },
+  {
+   "family": "MCP gateways, proxies & inspectors",
+   "group": "MCP & agents",
+   "software": [
+    "Docker MCP Toolkit",
+    "MCP Inspector",
+    "MCPJungle",
+    "MetaMCP"
+   ],
+   "packages": [
+    {
+     "eco": "go",
+     "name": "github.com/smart-mcp-proxy/mcpproxy-go"
+    },
+    {
+     "eco": "npm",
+     "name": "@1mcp/agent"
+    },
+    {
+     "eco": "npm",
+     "name": "@modelcontextprotocol/inspector"
+    },
+    {
+     "eco": "npm",
+     "name": "@pluggedin/pluggedin-mcp-proxy"
+    },
+    {
+     "eco": "npm",
+     "name": "mcp-remote"
+    },
+    {
+     "eco": "npm",
+     "name": "supergateway"
+    },
+    {
+     "eco": "pypi",
+     "name": "magg"
+    },
+    {
+     "eco": "pypi",
+     "name": "mcp-proxy"
+    }
+   ],
+   "processes": [
+    "1mcp",
+    "docker-mcp",
+    "mcp-inspector",
+    "mcp-proxy",
+    "mcp-remote",
+    "mcpjungle",
+    "mcpproxy",
+    "supergateway"
+   ],
+   "images": [
+    "docker/mcp-gateway",
+    "ghcr.io/metatool-ai/metamcp",
+    "ghcr.io/sparfenyuk/mcp-proxy",
+    "mcpjungle/mcpjungle"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/punkpeye/awesome-mcp-servers",
+    "https://github.com/modelcontextprotocol/inspector"
+   ]
+  },
+  {
+   "family": "LangChain / LangGraph",
+   "group": "MCP & agents",
+   "software": [
+    "LangGraph Studio"
+   ],
+   "packages": [
+    {
+     "eco": "crate",
+     "name": "langchain-rust"
+    },
+    {
+     "eco": "gem",
+     "name": "langchainrb"
+    },
+    {
+     "eco": "go",
+     "name": "github.com/tmc/langchaingo"
+    },
+    {
+     "eco": "maven",
+     "name": "dev.langchain4j:langchain4j"
+    },
+    {
+     "eco": "maven",
+     "name": "dev.langchain4j:langchain4j-open-ai"
+    },
+    {
+     "eco": "npm",
+     "name": "@langchain/anthropic"
+    },
+    {
+     "eco": "npm",
+     "name": "@langchain/community"
+    },
+    {
+     "eco": "npm",
+     "name": "@langchain/core"
+    },
+    {
+     "eco": "npm",
+     "name": "@langchain/langgraph"
+    },
+    {
+     "eco": "npm",
+     "name": "@langchain/openai"
+    },
+    {
+     "eco": "npm",
+     "name": "langchain"
+    },
+    {
+     "eco": "pypi",
+     "name": "langchain"
+    },
+    {
+     "eco": "pypi",
+     "name": "langchain-anthropic"
+    },
+    {
+     "eco": "pypi",
+     "name": "langchain-aws"
+    },
+    {
+     "eco": "pypi",
+     "name": "langchain-community"
+    },
+    {
+     "eco": "pypi",
+     "name": "langchain-core"
+    },
+    {
+     "eco": "pypi",
+     "name": "langchain-google-genai"
+    },
+    {
+     "eco": "pypi",
+     "name": "langchain-google-vertexai"
+    },
+    {
+     "eco": "pypi",
+     "name": "langchain-mcp-adapters"
+    },
+    {
+     "eco": "pypi",
+     "name": "langchain-openai"
+    },
+    {
+     "eco": "pypi",
+     "name": "langgraph"
+    },
+    {
+     "eco": "pypi",
+     "name": "langgraph-cli"
+    },
+    {
+     "eco": "pypi",
+     "name": "langgraph-sdk"
+    },
+    {
+     "eco": "pypi",
+     "name": "langsmith"
+    }
+   ],
+   "processes": [
+    "langchain-serve",
+    "langgraph"
+   ],
+   "images": [
+    "langchain/langgraph-api",
+    "langchain/langgraph-server"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/langchain-ai/langchain",
+    "https://github.com/cisco-ai-defense/aibom",
+    "https://github.com/splunk/security_content/blob/develop/detections/endpoint/windows_local_llm_framework_execution.yml"
+   ]
+  },
+  {
+   "family": "LlamaIndex",
+   "group": "MCP & agents",
+   "software": [],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "llamaindex"
+    },
+    {
+     "eco": "pypi",
+     "name": "llama-cloud"
+    },
+    {
+     "eco": "pypi",
+     "name": "llama-index"
+    },
+    {
+     "eco": "pypi",
+     "name": "llama-index-core"
+    },
+    {
+     "eco": "pypi",
+     "name": "llama-parse"
+    }
+   ],
+   "processes": [],
+   "images": [],
+   "not": [
+    "llama-index != llama.cpp"
+   ],
+   "sources": [
+    "https://github.com/run-llama/llama_index",
+    "https://github.com/cisco-ai-defense/aibom"
+   ]
+  },
+  {
+   "family": "Multi-agent frameworks (CrewAI, AutoGen/AG2, Semantic Kernel, Agent Framework)",
+   "group": "MCP & agents",
+   "software": [],
+   "packages": [
+    {
+     "eco": "maven",
+     "name": "com.microsoft.semantic-kernel:semantickernel-api"
+    },
+    {
+     "eco": "nuget",
+     "name": "Microsoft.Agents.AI"
+    },
+    {
+     "eco": "nuget",
+     "name": "Microsoft.SemanticKernel"
+    },
+    {
+     "eco": "nuget",
+     "name": "Microsoft.SemanticKernel.Core"
+    },
+    {
+     "eco": "pypi",
+     "name": "ag2"
+    },
+    {
+     "eco": "pypi",
+     "name": "agent-framework"
+    },
+    {
+     "eco": "pypi",
+     "name": "autogen-agentchat"
+    },
+    {
+     "eco": "pypi",
+     "name": "autogen-core"
+    },
+    {
+     "eco": "pypi",
+     "name": "autogen-ext"
+    },
+    {
+     "eco": "pypi",
+     "name": "crewai"
+    },
+    {
+     "eco": "pypi",
+     "name": "crewai-tools"
+    },
+    {
+     "eco": "pypi",
+     "name": "pyautogen"
+    },
+    {
+     "eco": "pypi",
+     "name": "semantic-kernel"
+    }
+   ],
+   "processes": [
+    "autogenstudio",
+    "crewai"
+   ],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://github.com/crewAIInc/crewAI",
+    "https://github.com/microsoft/autogen",
+    "https://github.com/microsoft/semantic-kernel",
+    "https://github.com/cisco-ai-defense/aibom"
+   ]
+  },
+  {
+   "family": "Agent SDKs (OpenAI Agents, Strands, Google ADK, smolagents, Pydantic AI, Agno, Mastra, Letta)",
+   "group": "MCP & agents",
+   "software": [],
+   "packages": [
+    {
+     "eco": "maven",
+     "name": "com.google.adk:google-adk"
+    },
+    {
+     "eco": "npm",
+     "name": "@browserbasehq/stagehand"
+    },
+    {
+     "eco": "npm",
+     "name": "@mastra/core"
+    },
+    {
+     "eco": "npm",
+     "name": "@openai/agents"
+    },
+    {
+     "eco": "pypi",
+     "name": "a2a-sdk"
+    },
+    {
+     "eco": "pypi",
+     "name": "agentops"
+    },
+    {
+     "eco": "pypi",
+     "name": "agno"
+    },
+    {
+     "eco": "pypi",
+     "name": "bedrock-agentcore"
+    },
+    {
+     "eco": "pypi",
+     "name": "browser-use"
+    },
+    {
+     "eco": "pypi",
+     "name": "camel-ai"
+    },
+    {
+     "eco": "pypi",
+     "name": "google-adk"
+    },
+    {
+     "eco": "pypi",
+     "name": "letta"
+    },
+    {
+     "eco": "pypi",
+     "name": "mem0ai"
+    },
+    {
+     "eco": "pypi",
+     "name": "openai-agents"
+    },
+    {
+     "eco": "pypi",
+     "name": "phidata"
+    },
+    {
+     "eco": "pypi",
+     "name": "pydantic-ai"
+    },
+    {
+     "eco": "pypi",
+     "name": "pydantic-ai-slim"
+    },
+    {
+     "eco": "pypi",
+     "name": "smolagents"
+    },
+    {
+     "eco": "pypi",
+     "name": "strands-agents"
+    },
+    {
+     "eco": "pypi",
+     "name": "strands-agents-tools"
+    }
+   ],
+   "processes": [
+    "letta",
+    "mastra"
+   ],
+   "images": [
+    "letta/letta"
+   ],
+   "not": [
+    "adk (Android Dev Kit, Windows ADK!)"
+   ],
+   "sources": [
+    "https://github.com/openai/openai-agents-python",
+    "https://github.com/strands-agents/sdk-python",
+    "https://github.com/google/adk-python",
+    "https://github.com/cisco-ai-defense/aibom"
+   ]
+  },
+  {
+   "family": "Haystack / DSPy / structured-gen (Instructor, Guidance, Outlines, Marvin)",
+   "group": "MCP & agents",
+   "software": [],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "dspy"
+    },
+    {
+     "eco": "pypi",
+     "name": "dspy-ai"
+    },
+    {
+     "eco": "pypi",
+     "name": "farm-haystack"
+    },
+    {
+     "eco": "pypi",
+     "name": "guardrails-ai"
+    },
+    {
+     "eco": "pypi",
+     "name": "guidance"
+    },
+    {
+     "eco": "pypi",
+     "name": "haystack-ai"
+    },
+    {
+     "eco": "pypi",
+     "name": "instructor"
+    },
+    {
+     "eco": "pypi",
+     "name": "llm-guard"
+    },
+    {
+     "eco": "pypi",
+     "name": "lmql"
+    },
+    {
+     "eco": "pypi",
+     "name": "marvin"
+    },
+    {
+     "eco": "pypi",
+     "name": "mirascope"
+    },
+    {
+     "eco": "pypi",
+     "name": "nemoguardrails"
+    },
+    {
+     "eco": "pypi",
+     "name": "outlines"
+    }
+   ],
+   "processes": [],
+   "images": [],
+   "not": [
+    "guidance (generic word)",
+    "haystack (generic / Haystack search)",
+    "instructor (generic word)",
+    "marvin (generic)",
+    "outlines (generic word)"
+   ],
+   "sources": [
+    "https://github.com/deepset-ai/haystack",
+    "https://github.com/stanfordnlp/dspy",
+    "https://github.com/cisco-ai-defense/aibom"
+   ]
+  },
+  {
+   "family": "Low-code agent/workflow builders (Dify, Flowise, Langflow, n8n)",
+   "group": "MCP & agents",
+   "software": [
+    "Dify",
+    "Flowise",
+    "Langflow",
+    "n8n"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@n8n/n8n-nodes-langchain"
+    },
+    {
+     "eco": "npm",
+     "name": "flowise"
+    },
+    {
+     "eco": "npm",
+     "name": "n8n"
+    },
+    {
+     "eco": "pypi",
+     "name": "langflow"
+    }
+   ],
+   "processes": [
+    "flowise",
+    "langflow",
+    "n8n"
+   ],
+   "images": [
+    "docker.n8n.io/n8nio/n8n",
+    "flowiseai/flowise",
+    "langflowai/langflow",
+    "langgenius/dify-api",
+    "langgenius/dify-plugin-daemon",
+    "langgenius/dify-sandbox",
+    "langgenius/dify-web",
+    "n8nio/n8n"
+   ],
+   "not": [
+    "n8n is generic automation (flag as AI-capable, lower confidence)"
+   ],
+   "sources": [
+    "https://github.com/langgenius/dify",
+    "https://github.com/FlowiseAI/Flowise",
+    "https://github.com/langflow-ai/langflow",
+    "https://github.com/vince-lam/awesome-local-llms"
+   ]
+  },
+  {
+   "family": "RAG platforms & document parsing (RAGFlow, Unstructured, Docling, MarkItDown)",
+   "group": "MCP & agents",
+   "software": [
+    "RAGFlow"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "docling"
+    },
+    {
+     "eco": "pypi",
+     "name": "llama-parse"
+    },
+    {
+     "eco": "pypi",
+     "name": "markitdown"
+    },
+    {
+     "eco": "pypi",
+     "name": "ragas"
+    },
+    {
+     "eco": "pypi",
+     "name": "ragflow-sdk"
+    },
+    {
+     "eco": "pypi",
+     "name": "unstructured"
+    }
+   ],
+   "processes": [
+    "docling-serve",
+    "markitdown"
+   ],
+   "images": [
+    "infiniflow/ragflow",
+    "quay.io/docling-project/docling-serve",
+    "quay.io/unstructured-io/unstructured",
+    "quay.io/unstructured-io/unstructured-api"
+   ],
+   "not": [
+    "unstructured (generic word)"
+   ],
+   "sources": [
+    "https://github.com/infiniflow/ragflow",
+    "https://github.com/docling-project/docling",
+    "https://github.com/microsoft/markitdown"
+   ]
+  },
+  {
+   "family": "OpenAI SDKs",
+   "group": "AI frameworks",
+   "software": [],
+   "packages": [
+    {
+     "eco": "crate",
+     "name": "async-openai"
+    },
+    {
+     "eco": "crate",
+     "name": "openai-api-rs"
+    },
+    {
+     "eco": "crate",
+     "name": "tiktoken-rs"
+    },
+    {
+     "eco": "gem",
+     "name": "openai"
+    },
+    {
+     "eco": "gem",
+     "name": "ruby-openai"
+    },
+    {
+     "eco": "go",
+     "name": "github.com/openai/openai-go"
+    },
+    {
+     "eco": "go",
+     "name": "github.com/sashabaranov/go-openai"
+    },
+    {
+     "eco": "maven",
+     "name": "com.openai:openai-java"
+    },
+    {
+     "eco": "maven",
+     "name": "com.theokanning.openai-gpt3-java:service"
+    },
+    {
+     "eco": "npm",
+     "name": "openai"
+    },
+    {
+     "eco": "npm",
+     "name": "tiktoken"
+    },
+    {
+     "eco": "nuget",
+     "name": "Betalgo.OpenAI"
+    },
+    {
+     "eco": "nuget",
+     "name": "OpenAI"
+    },
+    {
+     "eco": "pypi",
+     "name": "openai"
+    },
+    {
+     "eco": "pypi",
+     "name": "tiktoken"
+    }
+   ],
+   "processes": [],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://github.com/openai/openai-python"
+   ]
+  },
+  {
+   "family": "Anthropic SDKs",
+   "group": "AI frameworks",
+   "software": [],
+   "packages": [
+    {
+     "eco": "gem",
+     "name": "anthropic"
+    },
+    {
+     "eco": "gem",
+     "name": "ruby-anthropic"
+    },
+    {
+     "eco": "go",
+     "name": "github.com/anthropics/anthropic-sdk-go"
+    },
+    {
+     "eco": "maven",
+     "name": "com.anthropic:anthropic-java"
+    },
+    {
+     "eco": "npm",
+     "name": "@anthropic-ai/bedrock-sdk"
+    },
+    {
+     "eco": "npm",
+     "name": "@anthropic-ai/sdk"
+    },
+    {
+     "eco": "npm",
+     "name": "@anthropic-ai/vertex-sdk"
+    },
+    {
+     "eco": "nuget",
+     "name": "Anthropic"
+    },
+    {
+     "eco": "nuget",
+     "name": "Anthropic.SDK"
+    },
+    {
+     "eco": "pypi",
+     "name": "anthropic"
+    }
+   ],
+   "processes": [],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://github.com/anthropics/anthropic-sdk-python"
+   ]
+  },
+  {
+   "family": "Google Gemini / Vertex AI SDKs",
+   "group": "AI frameworks",
+   "software": [],
+   "packages": [
+    {
+     "eco": "gem",
+     "name": "gemini-ai"
+    },
+    {
+     "eco": "go",
+     "name": "cloud.google.com/go/aiplatform"
+    },
+    {
+     "eco": "go",
+     "name": "cloud.google.com/go/vertexai"
+    },
+    {
+     "eco": "go",
+     "name": "github.com/firebase/genkit/go"
+    },
+    {
+     "eco": "go",
+     "name": "github.com/google/generative-ai-go"
+    },
+    {
+     "eco": "go",
+     "name": "google.golang.org/genai"
+    },
+    {
+     "eco": "maven",
+     "name": "com.google.cloud:google-cloud-aiplatform"
+    },
+    {
+     "eco": "maven",
+     "name": "com.google.cloud:google-cloud-vertexai"
+    },
+    {
+     "eco": "maven",
+     "name": "com.google.genai:google-genai"
+    },
+    {
+     "eco": "npm",
+     "name": "@google-cloud/vertexai"
+    },
+    {
+     "eco": "npm",
+     "name": "@google/genai"
+    },
+    {
+     "eco": "npm",
+     "name": "@google/generative-ai"
+    },
+    {
+     "eco": "npm",
+     "name": "genkit"
+    },
+    {
+     "eco": "nuget",
+     "name": "Google.Cloud.AIPlatform.V1"
+    },
+    {
+     "eco": "nuget",
+     "name": "Google.GenAI"
+    },
+    {
+     "eco": "pypi",
+     "name": "google-cloud-aiplatform"
+    },
+    {
+     "eco": "pypi",
+     "name": "google-genai"
+    },
+    {
+     "eco": "pypi",
+     "name": "google-generativeai"
+    },
+    {
+     "eco": "pypi",
+     "name": "vertexai"
+    }
+   ],
+   "processes": [],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://github.com/googleapis/python-genai",
+    "https://github.com/cisco-ai-defense/aibom"
+   ]
+  },
+  {
+   "family": "Azure OpenAI / Azure AI SDKs",
+   "group": "AI frameworks",
+   "software": [],
+   "packages": [
+    {
+     "eco": "go",
+     "name": "github.com/Azure/azure-sdk-for-go/sdk/ai/azopenai"
+    },
+    {
+     "eco": "maven",
+     "name": "com.azure:azure-ai-inference"
+    },
+    {
+     "eco": "maven",
+     "name": "com.azure:azure-ai-openai"
+    },
+    {
+     "eco": "npm",
+     "name": "@azure-rest/ai-inference"
+    },
+    {
+     "eco": "npm",
+     "name": "@azure/ai-projects"
+    },
+    {
+     "eco": "npm",
+     "name": "@azure/openai"
+    },
+    {
+     "eco": "nuget",
+     "name": "Azure.AI.Inference"
+    },
+    {
+     "eco": "nuget",
+     "name": "Azure.AI.OpenAI"
+    },
+    {
+     "eco": "nuget",
+     "name": "Azure.AI.Projects"
+    },
+    {
+     "eco": "nuget",
+     "name": "Microsoft.Extensions.AI"
+    },
+    {
+     "eco": "nuget",
+     "name": "Microsoft.Extensions.AI.OpenAI"
+    },
+    {
+     "eco": "nuget",
+     "name": "Microsoft.KernelMemory"
+    },
+    {
+     "eco": "pypi",
+     "name": "azure-ai-agents"
+    },
+    {
+     "eco": "pypi",
+     "name": "azure-ai-evaluation"
+    },
+    {
+     "eco": "pypi",
+     "name": "azure-ai-inference"
+    },
+    {
+     "eco": "pypi",
+     "name": "azure-ai-ml"
+    },
+    {
+     "eco": "pypi",
+     "name": "azure-ai-projects"
+    }
+   ],
+   "processes": [],
+   "images": [],
+   "not": [
+    "azure-ai-* other than ML/inference (e.g. azure-ai-formrecognizer is AI but not LLM)"
+   ],
+   "sources": [
+    "https://github.com/Azure/azure-sdk-for-python"
+   ]
+  },
+  {
+   "family": "AWS Bedrock / SageMaker runtime SDKs",
+   "group": "AI frameworks",
+   "software": [],
+   "packages": [
+    {
+     "eco": "crate",
+     "name": "aws-sdk-bedrockruntime"
+    },
+    {
+     "eco": "gem",
+     "name": "aws-sdk-bedrockagentruntime"
+    },
+    {
+     "eco": "gem",
+     "name": "aws-sdk-bedrockruntime"
+    },
+    {
+     "eco": "go",
+     "name": "github.com/aws/aws-sdk-go-v2/service/bedrockagentruntime"
+    },
+    {
+     "eco": "go",
+     "name": "github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
+    },
+    {
+     "eco": "maven",
+     "name": "software.amazon.awssdk:bedrockagentruntime"
+    },
+    {
+     "eco": "maven",
+     "name": "software.amazon.awssdk:bedrockruntime"
+    },
+    {
+     "eco": "npm",
+     "name": "@aws-sdk/client-bedrock"
+    },
+    {
+     "eco": "npm",
+     "name": "@aws-sdk/client-bedrock-agent-runtime"
+    },
+    {
+     "eco": "npm",
+     "name": "@aws-sdk/client-bedrock-agentcore"
+    },
+    {
+     "eco": "npm",
+     "name": "@aws-sdk/client-bedrock-runtime"
+    },
+    {
+     "eco": "npm",
+     "name": "@aws-sdk/client-sagemaker-runtime"
+    },
+    {
+     "eco": "nuget",
+     "name": "AWSSDK.BedrockAgentRuntime"
+    },
+    {
+     "eco": "nuget",
+     "name": "AWSSDK.BedrockRuntime"
+    },
+    {
+     "eco": "pypi",
+     "name": "bedrock-agentcore"
+    },
+    {
+     "eco": "pypi",
+     "name": "langchain-aws"
+    },
+    {
+     "eco": "pypi",
+     "name": "sagemaker"
+    }
+   ],
+   "processes": [],
+   "images": [],
+   "not": [
+    "boto3/botocore contain Bedrock clients but are NOT AI by name"
+   ],
+   "sources": [
+    "https://docs.aws.amazon.com/bedrock/latest/userguide/sdk-general-information-section.html",
+    "https://github.com/cisco-ai-defense/aibom"
+   ]
+  },
+  {
+   "family": "Other LLM provider SDKs (Cohere, Mistral, Groq, Together, Fireworks, xAI, Replicate, DeepSeek)",
+   "group": "AI frameworks",
+   "software": [],
+   "packages": [
+    {
+     "eco": "crate",
+     "name": "genai"
+    },
+    {
+     "eco": "crate",
+     "name": "rig-core"
+    },
+    {
+     "eco": "gem",
+     "name": "omniai"
+    },
+    {
+     "eco": "gem",
+     "name": "ruby_llm"
+    },
+    {
+     "eco": "go",
+     "name": "github.com/cohere-ai/cohere-go/v2"
+    },
+    {
+     "eco": "npm",
+     "name": "@huggingface/inference"
+    },
+    {
+     "eco": "npm",
+     "name": "@mistralai/mistralai"
+    },
+    {
+     "eco": "npm",
+     "name": "cohere-ai"
+    },
+    {
+     "eco": "npm",
+     "name": "groq-sdk"
+    },
+    {
+     "eco": "npm",
+     "name": "replicate"
+    },
+    {
+     "eco": "npm",
+     "name": "together-ai"
+    },
+    {
+     "eco": "pypi",
+     "name": "cohere"
+    },
+    {
+     "eco": "pypi",
+     "name": "fireworks-ai"
+    },
+    {
+     "eco": "pypi",
+     "name": "groq"
+    },
+    {
+     "eco": "pypi",
+     "name": "huggingface-hub"
+    },
+    {
+     "eco": "pypi",
+     "name": "llm"
+    },
+    {
+     "eco": "pypi",
+     "name": "mistralai"
+    },
+    {
+     "eco": "pypi",
+     "name": "replicate"
+    },
+    {
+     "eco": "pypi",
+     "name": "together"
+    },
+    {
+     "eco": "pypi",
+     "name": "xai-sdk"
+    }
+   ],
+   "processes": [],
+   "images": [],
+   "not": [
+    "groq vs grok",
+    "llm (Simon Willison CLI is AI, but short)",
+    "replicate (generic)",
+    "together (generic word)"
+   ],
+   "sources": [
+    "https://github.com/cohere-ai/cohere-python",
+    "https://github.com/mistralai/client-python",
+    "https://github.com/groq/groq-python"
+   ]
+  },
+  {
+   "family": "Vercel AI SDK",
+   "group": "AI frameworks",
+   "software": [],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@ai-sdk/amazon-bedrock"
+    },
+    {
+     "eco": "npm",
+     "name": "@ai-sdk/anthropic"
+    },
+    {
+     "eco": "npm",
+     "name": "@ai-sdk/azure"
+    },
+    {
+     "eco": "npm",
+     "name": "@ai-sdk/google"
+    },
+    {
+     "eco": "npm",
+     "name": "@ai-sdk/openai"
+    },
+    {
+     "eco": "npm",
+     "name": "@ai-sdk/react"
+    },
+    {
+     "eco": "npm",
+     "name": "@openrouter/ai-sdk-provider"
+    },
+    {
+     "eco": "npm",
+     "name": "ai"
+    }
+   ],
+   "processes": [],
+   "images": [],
+   "not": [
+    "ai (two letters; only exact npm name 'ai')"
+   ],
+   "sources": [
+    "https://github.com/vercel/ai"
+   ]
+  },
+  {
+   "family": "Deep learning frameworks",
+   "group": "AI frameworks",
+   "software": [
+    "PyTorch",
+    "TensorFlow"
+   ],
+   "packages": [
+    {
+     "eco": "crate",
+     "name": "burn"
+    },
+    {
+     "eco": "crate",
+     "name": "tch"
+    },
+    {
+     "eco": "gem",
+     "name": "torch-rb"
+    },
+    {
+     "eco": "maven",
+     "name": "ai.djl:api"
+    },
+    {
+     "eco": "maven",
+     "name": "org.deeplearning4j:deeplearning4j-core"
+    },
+    {
+     "eco": "maven",
+     "name": "org.tensorflow:tensorflow-core-platform"
+    },
+    {
+     "eco": "npm",
+     "name": "@tensorflow/tfjs"
+    },
+    {
+     "eco": "npm",
+     "name": "@tensorflow/tfjs-node"
+    },
+    {
+     "eco": "nuget",
+     "name": "TensorFlow.NET"
+    },
+    {
+     "eco": "nuget",
+     "name": "TorchSharp"
+    },
+    {
+     "eco": "pypi",
+     "name": "flax"
+    },
+    {
+     "eco": "pypi",
+     "name": "jax"
+    },
+    {
+     "eco": "pypi",
+     "name": "jaxlib"
+    },
+    {
+     "eco": "pypi",
+     "name": "keras"
+    },
+    {
+     "eco": "pypi",
+     "name": "lightning"
+    },
+    {
+     "eco": "pypi",
+     "name": "mxnet"
+    },
+    {
+     "eco": "pypi",
+     "name": "paddlepaddle"
+    },
+    {
+     "eco": "pypi",
+     "name": "pytorch-lightning"
+    },
+    {
+     "eco": "pypi",
+     "name": "tensorflow"
+    },
+    {
+     "eco": "pypi",
+     "name": "tensorflow-cpu"
+    },
+    {
+     "eco": "pypi",
+     "name": "tensorflow-gpu"
+    },
+    {
+     "eco": "pypi",
+     "name": "tf-keras"
+    },
+    {
+     "eco": "pypi",
+     "name": "torch"
+    },
+    {
+     "eco": "pypi",
+     "name": "torchaudio"
+    },
+    {
+     "eco": "pypi",
+     "name": "torchvision"
+    }
+   ],
+   "processes": [
+    "tensorboard"
+   ],
+   "images": [
+    "pytorch/pytorch",
+    "rocm/pytorch",
+    "tensorflow/tensorflow"
+   ],
+   "not": [
+    "flax",
+    "lightning (Lightning Network / lightning-css)",
+    "torch (Lua torch / flashlight apps)"
+   ],
+   "sources": [
+    "https://pytorch.org",
+    "https://www.tensorflow.org"
+   ]
+  },
+  {
+   "family": "Hugging Face ecosystem",
+   "group": "AI frameworks",
+   "software": [],
+   "packages": [
+    {
+     "eco": "crate",
+     "name": "hf-hub"
+    },
+    {
+     "eco": "crate",
+     "name": "tokenizers"
+    },
+    {
+     "eco": "gem",
+     "name": "informers"
+    },
+    {
+     "eco": "gem",
+     "name": "tokenizers"
+    },
+    {
+     "eco": "maven",
+     "name": "ai.djl.huggingface:tokenizers"
+    },
+    {
+     "eco": "npm",
+     "name": "@huggingface/transformers"
+    },
+    {
+     "eco": "npm",
+     "name": "@xenova/transformers"
+    },
+    {
+     "eco": "pypi",
+     "name": "accelerate"
+    },
+    {
+     "eco": "pypi",
+     "name": "datasets"
+    },
+    {
+     "eco": "pypi",
+     "name": "diffusers"
+    },
+    {
+     "eco": "pypi",
+     "name": "evaluate"
+    },
+    {
+     "eco": "pypi",
+     "name": "hf-transfer"
+    },
+    {
+     "eco": "pypi",
+     "name": "hf-xet"
+    },
+    {
+     "eco": "pypi",
+     "name": "huggingface-hub"
+    },
+    {
+     "eco": "pypi",
+     "name": "optimum"
+    },
+    {
+     "eco": "pypi",
+     "name": "peft"
+    },
+    {
+     "eco": "pypi",
+     "name": "safetensors"
+    },
+    {
+     "eco": "pypi",
+     "name": "sentence-transformers"
+    },
+    {
+     "eco": "pypi",
+     "name": "timm"
+    },
+    {
+     "eco": "pypi",
+     "name": "tokenizers"
+    },
+    {
+     "eco": "pypi",
+     "name": "transformers"
+    },
+    {
+     "eco": "pypi",
+     "name": "trl"
+    }
+   ],
+   "processes": [
+    "hf",
+    "huggingface-cli"
+   ],
+   "images": [
+    "huggingface/transformers-pytorch-gpu"
+   ],
+   "not": [
+    "accelerate (generic)",
+    "datasets (generic)",
+    "evaluate (generic)",
+    "transformers (electrical power libs, typescript 'transformers' utils)"
+   ],
+   "sources": [
+    "https://github.com/huggingface/transformers",
+    "https://github.com/splunk/security_content/blob/develop/detections/endpoint/windows_local_llm_framework_execution.yml"
+   ]
+  },
+  {
+   "family": "LLM fine-tuning & training (DeepSpeed, Unsloth, bitsandbytes, xFormers, Flash-Attention)",
+   "group": "AI frameworks",
+   "software": [],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "auto-gptq"
+    },
+    {
+     "eco": "pypi",
+     "name": "autoawq"
+    },
+    {
+     "eco": "pypi",
+     "name": "axolotl"
+    },
+    {
+     "eco": "pypi",
+     "name": "bitsandbytes"
+    },
+    {
+     "eco": "pypi",
+     "name": "deepspeed"
+    },
+    {
+     "eco": "pypi",
+     "name": "flash-attn"
+    },
+    {
+     "eco": "pypi",
+     "name": "megatron-core"
+    },
+    {
+     "eco": "pypi",
+     "name": "triton"
+    },
+    {
+     "eco": "pypi",
+     "name": "unsloth"
+    },
+    {
+     "eco": "pypi",
+     "name": "vllm-flash-attn"
+    },
+    {
+     "eco": "pypi",
+     "name": "xformers"
+    }
+   ],
+   "processes": [
+    "accelerate launch",
+    "deepspeed",
+    "torchrun"
+   ],
+   "images": [],
+   "not": [
+    "triton (PyPI: AI compiler, PyTorch dep — IS AI; vs Triton DataCenter/triton-kubernetes)"
+   ],
+   "sources": [
+    "https://github.com/unslothai/unsloth",
+    "https://github.com/vince-lam/awesome-local-llms"
+   ]
+  },
+  {
+   "family": "Classic ML / NLP libraries",
+   "group": "AI frameworks",
+   "software": [],
+   "packages": [
+    {
+     "eco": "maven",
+     "name": "ml.dmlc:xgboost4j_2.12"
+    },
+    {
+     "eco": "nuget",
+     "name": "Microsoft.ML"
+    },
+    {
+     "eco": "pypi",
+     "name": "catboost"
+    },
+    {
+     "eco": "pypi",
+     "name": "gensim"
+    },
+    {
+     "eco": "pypi",
+     "name": "lightgbm"
+    },
+    {
+     "eco": "pypi",
+     "name": "nltk"
+    },
+    {
+     "eco": "pypi",
+     "name": "onnx"
+    },
+    {
+     "eco": "pypi",
+     "name": "scikit-learn"
+    },
+    {
+     "eco": "pypi",
+     "name": "sentencepiece"
+    },
+    {
+     "eco": "pypi",
+     "name": "spacy"
+    },
+    {
+     "eco": "pypi",
+     "name": "ultralytics"
+    },
+    {
+     "eco": "pypi",
+     "name": "xgboost"
+    }
+   ],
+   "processes": [],
+   "images": [],
+   "not": [
+    "scikit-learn and nltk are very common: classify as ML-library, low severity"
+   ],
+   "sources": [
+    "https://scikit-learn.org"
+   ]
+  },
+  {
+   "family": "NVIDIA CUDA / cuDNN / TensorRT",
+   "group": "ML platforms",
+   "software": [
+    "CUDA Toolkit",
+    "NVIDIA CUDA Toolkit",
+    "NVIDIA Container Toolkit",
+    "NVIDIA NCCL",
+    "NVIDIA TensorRT",
+    "cuDNN"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "cuda-python"
+    },
+    {
+     "eco": "pypi",
+     "name": "cupy-cuda12x"
+    },
+    {
+     "eco": "pypi",
+     "name": "nvidia-cublas-cu12"
+    },
+    {
+     "eco": "pypi",
+     "name": "nvidia-cuda-runtime-cu12"
+    },
+    {
+     "eco": "pypi",
+     "name": "nvidia-cudnn-cu12"
+    },
+    {
+     "eco": "pypi",
+     "name": "nvidia-nccl-cu12"
+    },
+    {
+     "eco": "pypi",
+     "name": "pycuda"
+    },
+    {
+     "eco": "pypi",
+     "name": "tensorrt"
+    }
+   ],
+   "processes": [
+    "dcgm-exporter",
+    "nv-fabricmanager",
+    "nvcc",
+    "nvidia-container-runtime",
+    "nvidia-cuda-mps-control"
+   ],
+   "images": [
+    "nvcr.io/nvidia/cuda",
+    "nvcr.io/nvidia/gpu-operator",
+    "nvcr.io/nvidia/k8s-device-plugin",
+    "nvcr.io/nvidia/pytorch",
+    "nvcr.io/nvidia/tensorrt",
+    "nvidia/cuda"
+   ],
+   "not": [
+    "CUDA alone = GPU compute (gaming/HPC too): treat as AI-capable, not proof of AI"
+   ],
+   "sources": [
+    "https://developer.nvidia.com/cuda-toolkit"
+   ]
+  },
+  {
+   "family": "AMD ROCm / Intel OpenVINO / oneAPI",
+   "group": "ML platforms",
+   "software": [
+    "Intel Extension for PyTorch",
+    "OpenVINO",
+    "ROCm"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "intel-extension-for-pytorch"
+    },
+    {
+     "eco": "pypi",
+     "name": "openvino"
+    },
+    {
+     "eco": "pypi",
+     "name": "openvino-genai"
+    },
+    {
+     "eco": "pypi",
+     "name": "optimum-intel"
+    }
+   ],
+   "processes": [
+    "amd-smi",
+    "benchmark_app",
+    "rocm-smi"
+   ],
+   "images": [
+    "openvino/ubuntu22_runtime",
+    "openvino/ubuntu24_runtime",
+    "rocm/dev-ubuntu-22.04",
+    "rocm/pytorch",
+    "rocm/vllm"
+   ],
+   "not": [
+    "openvino/cvat_server (annotation tool, still ML)"
+   ],
+   "sources": [
+    "https://rocm.docs.amd.com",
+    "https://docs.openvino.ai"
+   ]
+  },
+  {
+   "family": "ONNX Runtime / DirectML / Windows ML",
+   "group": "ML platforms",
+   "software": [
+    "DirectML",
+    "ONNX Runtime",
+    "Windows ML"
+   ],
+   "packages": [
+    {
+     "eco": "crate",
+     "name": "ort"
+    },
+    {
+     "eco": "gem",
+     "name": "onnxruntime"
+    },
+    {
+     "eco": "go",
+     "name": "github.com/yalue/onnxruntime_go"
+    },
+    {
+     "eco": "maven",
+     "name": "com.microsoft.onnxruntime:onnxruntime"
+    },
+    {
+     "eco": "npm",
+     "name": "onnxruntime-node"
+    },
+    {
+     "eco": "npm",
+     "name": "onnxruntime-web"
+    },
+    {
+     "eco": "nuget",
+     "name": "Microsoft.AI.DirectML"
+    },
+    {
+     "eco": "nuget",
+     "name": "Microsoft.ML.OnnxRuntime"
+    },
+    {
+     "eco": "nuget",
+     "name": "Microsoft.ML.OnnxRuntime.DirectML"
+    },
+    {
+     "eco": "nuget",
+     "name": "Microsoft.ML.OnnxRuntime.Gpu"
+    },
+    {
+     "eco": "nuget",
+     "name": "Microsoft.ML.OnnxRuntimeGenAI"
+    },
+    {
+     "eco": "pypi",
+     "name": "onnxruntime"
+    },
+    {
+     "eco": "pypi",
+     "name": "onnxruntime-directml"
+    },
+    {
+     "eco": "pypi",
+     "name": "onnxruntime-genai"
+    },
+    {
+     "eco": "pypi",
+     "name": "onnxruntime-gpu"
+    }
+   ],
+   "processes": [],
+   "images": [],
+   "not": [
+    "onnxruntime ships inside many non-AI apps (Office, Teams background blur) — low severity alone"
+   ],
+   "sources": [
+    "https://onnxruntime.ai"
+   ]
+  },
+  {
+   "family": "Jupyter",
+   "group": "ML platforms",
+   "software": [
+    "Anaconda AI Navigator",
+    "Anaconda Navigator",
+    "Jupyter",
+    "JupyterLab"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "ipykernel"
+    },
+    {
+     "eco": "pypi",
+     "name": "jupyter"
+    },
+    {
+     "eco": "pypi",
+     "name": "jupyter-server"
+    },
+    {
+     "eco": "pypi",
+     "name": "jupyterhub"
+    },
+    {
+     "eco": "pypi",
+     "name": "jupyterlab"
+    },
+    {
+     "eco": "pypi",
+     "name": "notebook"
+    },
+    {
+     "eco": "pypi",
+     "name": "voila"
+    }
+   ],
+   "processes": [
+    "ipykernel_launcher",
+    "jupyter",
+    "jupyter-lab",
+    "jupyter-notebook",
+    "jupyter-server",
+    "jupyterhub"
+   ],
+   "images": [
+    "jupyter/base-notebook",
+    "jupyter/pytorch-notebook",
+    "jupyter/scipy-notebook",
+    "jupyter/tensorflow-notebook",
+    "jupyterhub/jupyterhub",
+    "quay.io/jupyter/base-notebook",
+    "quay.io/jupyter/pytorch-notebook"
+   ],
+   "not": [],
+   "sources": [
+    "https://jupyter.org"
+   ]
+  },
+  {
+   "family": "MLflow",
+   "group": "ML platforms",
+   "software": [
+    "MLflow"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "mlflow"
+    },
+    {
+     "eco": "pypi",
+     "name": "mlflow-skinny"
+    }
+   ],
+   "processes": [
+    "mlflow",
+    "mlflow server",
+    "mlflow ui"
+   ],
+   "images": [
+    "ghcr.io/mlflow/mlflow"
+   ],
+   "not": [],
+   "sources": [
+    "https://mlflow.org"
+   ]
+  },
+  {
+   "family": "Kubeflow / KFP",
+   "group": "ML platforms",
+   "software": [
+    "Kubeflow"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "kfp"
+    },
+    {
+     "eco": "pypi",
+     "name": "kubeflow-training"
+    }
+   ],
+   "processes": [
+    "katib-controller",
+    "ml-pipeline-api-server"
+   ],
+   "images": [
+    "ghcr.io/kubeflow/kfp-api-server",
+    "kubeflownotebookswg/jupyter-pytorch-full",
+    "kubeflownotebookswg/jupyter-scipy"
+   ],
+   "not": [],
+   "sources": [
+    "https://www.kubeflow.org"
+   ]
+  },
+  {
+   "family": "ClearML / W&B / Comet / Neptune",
+   "group": "ML platforms",
+   "software": [
+    "ClearML",
+    "Weights & Biases"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "clearml"
+    },
+    {
+     "eco": "pypi",
+     "name": "clearml-agent"
+    },
+    {
+     "eco": "pypi",
+     "name": "comet-ml"
+    },
+    {
+     "eco": "pypi",
+     "name": "dvc"
+    },
+    {
+     "eco": "pypi",
+     "name": "neptune"
+    },
+    {
+     "eco": "pypi",
+     "name": "wandb"
+    }
+   ],
+   "processes": [
+    "clearml-agent",
+    "wandb",
+    "wandb-core"
+   ],
+   "images": [
+    "allegroai/clearml",
+    "allegroai/clearml-agent",
+    "wandb/local"
+   ],
+   "not": [
+    "dvc (data version control, ML-adjacent)",
+    "neptune (graph DB / Amazon Neptune)"
+   ],
+   "sources": [
+    "https://clear.ml",
+    "https://wandb.ai"
+   ]
+  },
+  {
+   "family": "Label Studio / CVAT",
+   "group": "ML platforms",
+   "software": [
+    "CVAT",
+    "Label Studio"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "label-studio"
+    },
+    {
+     "eco": "pypi",
+     "name": "label-studio-sdk"
+    }
+   ],
+   "processes": [
+    "label-studio"
+   ],
+   "images": [
+    "cvat/server",
+    "cvat/ui",
+    "heartexlabs/label-studio"
+   ],
+   "not": [],
+   "sources": [
+    "https://labelstud.io"
+   ]
+  },
+  {
+   "family": "Gradio / Streamlit ML UIs",
+   "group": "ML platforms",
+   "software": [],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "gradio"
+    },
+    {
+     "eco": "pypi",
+     "name": "gradio-client"
+    }
+   ],
+   "processes": [
+    "gradio"
+   ],
+   "images": [],
+   "not": [
+    "streamlit is general dashboards, not AI on its own"
+   ],
+   "sources": [
+    "https://www.gradio.app"
+   ]
+  },
+  {
+   "family": "Qdrant",
+   "group": "Vector databases",
+   "software": [
+    "Qdrant"
+   ],
+   "packages": [
+    {
+     "eco": "crate",
+     "name": "qdrant-client"
+    },
+    {
+     "eco": "gem",
+     "name": "qdrant-ruby"
+    },
+    {
+     "eco": "go",
+     "name": "github.com/qdrant/go-client"
+    },
+    {
+     "eco": "maven",
+     "name": "io.qdrant:client"
+    },
+    {
+     "eco": "npm",
+     "name": "@qdrant/js-client-rest"
+    },
+    {
+     "eco": "nuget",
+     "name": "Qdrant.Client"
+    },
+    {
+     "eco": "pypi",
+     "name": "qdrant-client"
+    }
+   ],
+   "processes": [
+    "qdrant"
+   ],
+   "images": [
+    "ghcr.io/qdrant/qdrant",
+    "qdrant/qdrant"
+   ],
+   "not": [],
+   "sources": [
+    "https://qdrant.tech",
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/vectordb.go"
+   ]
+  },
+  {
+   "family": "Milvus / Zilliz",
+   "group": "Vector databases",
+   "software": [
+    "Milvus"
+   ],
+   "packages": [
+    {
+     "eco": "go",
+     "name": "github.com/milvus-io/milvus-sdk-go/v2"
+    },
+    {
+     "eco": "maven",
+     "name": "io.milvus:milvus-sdk-java"
+    },
+    {
+     "eco": "npm",
+     "name": "@zilliz/milvus2-sdk-node"
+    },
+    {
+     "eco": "pypi",
+     "name": "pymilvus"
+    }
+   ],
+   "processes": [
+    "milvus"
+   ],
+   "images": [
+    "milvusdb/milvus",
+    "milvusdb/milvus-dev",
+    "zilliz/attu"
+   ],
+   "not": [],
+   "sources": [
+    "https://milvus.io",
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/vectordb.go"
+   ]
+  },
+  {
+   "family": "Weaviate",
+   "group": "Vector databases",
+   "software": [
+    "Weaviate"
+   ],
+   "packages": [
+    {
+     "eco": "go",
+     "name": "github.com/weaviate/weaviate-go-client/v4"
+    },
+    {
+     "eco": "maven",
+     "name": "io.weaviate:client"
+    },
+    {
+     "eco": "npm",
+     "name": "weaviate-client"
+    },
+    {
+     "eco": "pypi",
+     "name": "weaviate-client"
+    }
+   ],
+   "processes": [
+    "weaviate"
+   ],
+   "images": [
+    "cr.weaviate.io/semitechnologies/weaviate",
+    "semitechnologies/weaviate"
+   ],
+   "not": [],
+   "sources": [
+    "https://weaviate.io",
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/vectordb.go"
+   ]
+  },
+  {
+   "family": "Chroma",
+   "group": "Vector databases",
+   "software": [
+    "Chroma"
+   ],
+   "packages": [
+    {
+     "eco": "go",
+     "name": "github.com/philippgille/chromem-go"
+    },
+    {
+     "eco": "npm",
+     "name": "chromadb"
+    },
+    {
+     "eco": "pypi",
+     "name": "chromadb"
+    },
+    {
+     "eco": "pypi",
+     "name": "chromadb-client"
+    }
+   ],
+   "processes": [
+    "chroma"
+   ],
+   "images": [
+    "chromadb/chroma",
+    "ghcr.io/chroma-core/chroma"
+   ],
+   "not": [
+    "chroma (Go syntax highlighter alecthomas/chroma!, chromium, chromaprint)"
+   ],
+   "sources": [
+    "https://www.trychroma.com",
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/vectordb.go"
+   ]
+  },
+  {
+   "family": "Pinecone",
+   "group": "Vector databases",
+   "software": [
+    "Pinecone Local"
+   ],
+   "packages": [
+    {
+     "eco": "go",
+     "name": "github.com/pinecone-io/go-pinecone"
+    },
+    {
+     "eco": "maven",
+     "name": "io.pinecone:pinecone-client"
+    },
+    {
+     "eco": "npm",
+     "name": "@pinecone-database/pinecone"
+    },
+    {
+     "eco": "nuget",
+     "name": "Pinecone.Client"
+    },
+    {
+     "eco": "pypi",
+     "name": "pinecone"
+    },
+    {
+     "eco": "pypi",
+     "name": "pinecone-client"
+    }
+   ],
+   "processes": [],
+   "images": [
+    "ghcr.io/pinecone-io/pinecone-local"
+   ],
+   "not": [
+    "pinecone (generic word / other gems)"
+   ],
+   "sources": [
+    "https://www.pinecone.io"
+   ]
+  },
+  {
+   "family": "pgvector / FAISS / LanceDB / Vespa / Marqo",
+   "group": "Vector databases",
+   "software": [
+    "Vespa"
+   ],
+   "packages": [
+    {
+     "eco": "crate",
+     "name": "lancedb"
+    },
+    {
+     "eco": "gem",
+     "name": "neighbor"
+    },
+    {
+     "eco": "gem",
+     "name": "pgvector"
+    },
+    {
+     "eco": "npm",
+     "name": "@lancedb/lancedb"
+    },
+    {
+     "eco": "pypi",
+     "name": "faiss-cpu"
+    },
+    {
+     "eco": "pypi",
+     "name": "faiss-gpu"
+    },
+    {
+     "eco": "pypi",
+     "name": "lancedb"
+    },
+    {
+     "eco": "pypi",
+     "name": "marqo"
+    },
+    {
+     "eco": "pypi",
+     "name": "pgvector"
+    },
+    {
+     "eco": "pypi",
+     "name": "pyvespa"
+    },
+    {
+     "eco": "pypi",
+     "name": "vectordb"
+    }
+   ],
+   "processes": [
+    "marqo",
+    "vespa-start-services"
+   ],
+   "images": [
+    "ankane/pgvector",
+    "marqoai/marqo",
+    "pgvector/pgvector",
+    "vespaengine/vespa"
+   ],
+   "not": [
+    "pgvector bundled into generic postgres images is not visible by name"
+   ],
+   "sources": [
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/vectordb.go",
+    "https://github.com/pgvector/pgvector",
+    "https://github.com/facebookresearch/faiss"
+   ]
+  },
+  {
+   "family": "LiteLLM",
+   "group": "LLM gateways & observability",
+   "software": [
+    "LiteLLM"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "litellm"
+    },
+    {
+     "eco": "pypi",
+     "name": "litellm-proxy-extras"
+    }
+   ],
+   "processes": [
+    "litellm"
+   ],
+   "images": [
+    "berriai/litellm",
+    "ghcr.io/berriai/litellm",
+    "ghcr.io/berriai/litellm-database",
+    "ghcr.io/berriai/litellm-non_root"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/BerriAI/litellm",
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml"
+   ]
+  },
+  {
+   "family": "Portkey / Helicone / OpenRouter / Kong AI",
+   "group": "LLM gateways & observability",
+   "software": [
+    "Helicone",
+    "Portkey Gateway"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@openrouter/ai-sdk-provider"
+    },
+    {
+     "eco": "npm",
+     "name": "@portkey-ai/gateway"
+    },
+    {
+     "eco": "npm",
+     "name": "portkey-ai"
+    },
+    {
+     "eco": "pypi",
+     "name": "helicone"
+    },
+    {
+     "eco": "pypi",
+     "name": "portkey-ai"
+    }
+   ],
+   "processes": [
+    "portkey"
+   ],
+   "images": [
+    "helicone/jawn",
+    "helicone/web",
+    "helicone/worker",
+    "portkeyai/gateway"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/Portkey-AI/gateway",
+    "https://github.com/Helicone/helicone"
+   ]
+  },
+  {
+   "family": "Langfuse",
+   "group": "LLM gateways & observability",
+   "software": [
+    "Langfuse"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@langfuse/tracing"
+    },
+    {
+     "eco": "npm",
+     "name": "langfuse"
+    },
+    {
+     "eco": "pypi",
+     "name": "langfuse"
+    }
+   ],
+   "processes": [],
+   "images": [
+    "ghcr.io/langfuse/langfuse",
+    "langfuse/langfuse",
+    "langfuse/langfuse-worker"
+   ],
+   "not": [],
+   "sources": [
+    "https://langfuse.com"
+   ]
+  },
+  {
+   "family": "Arize Phoenix / OpenInference",
+   "group": "LLM gateways & observability",
+   "software": [
+    "Arize Phoenix"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@arizeai/openinference-instrumentation-openai"
+    },
+    {
+     "eco": "pypi",
+     "name": "arize"
+    },
+    {
+     "eco": "pypi",
+     "name": "arize-phoenix"
+    },
+    {
+     "eco": "pypi",
+     "name": "arize-phoenix-otel"
+    },
+    {
+     "eco": "pypi",
+     "name": "openinference-instrumentation"
+    },
+    {
+     "eco": "pypi",
+     "name": "openinference-instrumentation-openai"
+    }
+   ],
+   "processes": [
+    "phoenix serve"
+   ],
+   "images": [
+    "arizephoenix/phoenix"
+   ],
+   "not": [
+    "phoenix (Elixir Phoenix framework!, Phoenix BIOS)"
+   ],
+   "sources": [
+    "https://github.com/Arize-ai/phoenix"
+   ]
+  },
+  {
+   "family": "OpenLIT / OpenLLMetry / Opik / Agenta / LangSmith",
+   "group": "LLM gateways & observability",
+   "software": [
+    "Agenta",
+    "OpenLIT"
+   ],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "@traceloop/node-server-sdk"
+    },
+    {
+     "eco": "npm",
+     "name": "promptfoo"
+    },
+    {
+     "eco": "pypi",
+     "name": "agenta"
+    },
+    {
+     "eco": "pypi",
+     "name": "deepeval"
+    },
+    {
+     "eco": "pypi",
+     "name": "galileo"
+    },
+    {
+     "eco": "pypi",
+     "name": "langsmith"
+    },
+    {
+     "eco": "pypi",
+     "name": "openlit"
+    },
+    {
+     "eco": "pypi",
+     "name": "opentelemetry-instrumentation-openai"
+    },
+    {
+     "eco": "pypi",
+     "name": "opik"
+    },
+    {
+     "eco": "pypi",
+     "name": "promptfoo"
+    },
+    {
+     "eco": "pypi",
+     "name": "traceloop-sdk"
+    }
+   ],
+   "processes": [
+    "promptfoo"
+   ],
+   "images": [
+    "ghcr.io/agenta-ai/agenta-api",
+    "ghcr.io/openlit/openlit"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/openlit/openlit",
+    "https://github.com/traceloop/openllmetry",
+    "https://github.com/cisco-ai-defense/aibom",
+    "https://github.com/awesome-selfhosted/awesome-selfhosted#generative-artificial-intelligence-genai"
+   ]
+  },
+  {
+   "family": "ComfyUI",
+   "group": "Media generation",
+   "software": [
+    "ComfyUI",
+    "ComfyUI Desktop"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "comfy-cli"
+    },
+    {
+     "eco": "pypi",
+     "name": "comfyui-frontend-package"
+    }
+   ],
+   "processes": [
+    "ComfyUI",
+    "comfy",
+    "main.py (ComfyUI)"
+   ],
+   "images": [
+    "yanwk/comfyui-boot"
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/comfyanonymous/ComfyUI"
+   ]
+  },
+  {
+   "family": "Stable Diffusion WebUI (A1111 / Forge) / Fooocus / InvokeAI",
+   "group": "Media generation",
+   "software": [
+    "DiffusionBee",
+    "Draw Things",
+    "Fooocus",
+    "InvokeAI",
+    "Stability Matrix",
+    "Stable Diffusion WebUI"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "diffusers"
+    },
+    {
+     "eco": "pypi",
+     "name": "invokeai"
+    }
+   ],
+   "processes": [
+    "StabilityMatrix",
+    "entry_with_update.py (Fooocus)",
+    "invokeai-web",
+    "launch.py (stable-diffusion-webui)",
+    "webui-user.bat"
+   ],
+   "images": [
+    "ghcr.io/invoke-ai/invokeai"
+   ],
+   "not": [
+    "launch.py / webui.sh alone are generic"
+   ],
+   "sources": [
+    "https://github.com/AUTOMATIC1111/stable-diffusion-webui",
+    "https://github.com/invoke-ai/InvokeAI"
+   ]
+  },
+  {
+   "family": "Whisper / speech-to-text",
+   "group": "Media generation",
+   "software": [
+    "Whisper",
+    "whisper.cpp"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "ctranslate2"
+    },
+    {
+     "eco": "pypi",
+     "name": "faster-whisper"
+    },
+    {
+     "eco": "pypi",
+     "name": "openai-whisper"
+    },
+    {
+     "eco": "pypi",
+     "name": "sherpa-onnx"
+    },
+    {
+     "eco": "pypi",
+     "name": "vosk"
+    },
+    {
+     "eco": "pypi",
+     "name": "whisperx"
+    }
+   ],
+   "processes": [
+    "faster-whisper-server",
+    "speaches",
+    "whisper-cli",
+    "whisper-server"
+   ],
+   "images": [
+    "fedirz/faster-whisper-server",
+    "ghcr.io/ggml-org/whisper.cpp",
+    "ghcr.io/speaches-ai/speaches",
+    "onerahmet/openai-whisper-asr-webservice"
+   ],
+   "not": [
+    "whisper (Graphite 'whisper' time-series DB!, Whisper Systems)"
+   ],
+   "sources": [
+    "https://github.com/openai/whisper",
+    "https://github.com/GoogleCloudPlatform/k8s-aibom/blob/main/internal/scraper/v1-runtime-patterns.yaml",
+    "https://github.com/vince-lam/awesome-local-llms"
+   ]
+  },
+  {
+   "family": "Text-to-speech / voice cloning (Coqui, Piper, Bark, GPT-SoVITS, Kokoro)",
+   "group": "Media generation",
+   "software": [
+    "Coqui TTS",
+    "GPT-SoVITS",
+    "Piper"
+   ],
+   "packages": [
+    {
+     "eco": "pypi",
+     "name": "TTS"
+    },
+    {
+     "eco": "pypi",
+     "name": "audiocraft"
+    },
+    {
+     "eco": "pypi",
+     "name": "coqui-tts"
+    },
+    {
+     "eco": "pypi",
+     "name": "f5-tts"
+    },
+    {
+     "eco": "pypi",
+     "name": "kokoro"
+    },
+    {
+     "eco": "pypi",
+     "name": "piper-tts"
+    },
+    {
+     "eco": "pypi",
+     "name": "suno-bark"
+    }
+   ],
+   "processes": [
+    "tts",
+    "tts-server"
+   ],
+   "images": [
+    "ghcr.io/coqui-ai/tts",
+    "ghcr.io/remsky/kokoro-fastapi-cpu",
+    "rhasspy/wyoming-piper"
+   ],
+   "not": [
+    "piper (GNOME mouse config tool 'piper'!)",
+    "tts (generic, espeak/festival are non-AI TTS)"
+   ],
+   "sources": [
+    "https://github.com/coqui-ai/TTS",
+    "https://github.com/rhasspy/piper",
+    "https://github.com/vince-lam/awesome-local-llms"
+   ]
+  },
+  {
+   "family": "Upscaling / image AI desktop",
+   "group": "Media generation",
+   "software": [
+    "Upscayl"
+   ],
+   "packages": [],
+   "processes": [
+    "upscayl",
+    "upscayl-bin"
+   ],
+   "images": [],
+   "not": [],
+   "sources": [
+    "https://github.com/upscayl/upscayl"
+   ]
+  }
+ ]
+}
