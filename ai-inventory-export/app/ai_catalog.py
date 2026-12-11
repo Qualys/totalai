@@ -201,7 +201,9 @@ def classify_process(name):
     n = re.sub(r"\.(exe|py|js|mjs|jar|sh|bat|cmd|app)$", "", _n(name))
     if not n or n in _NOT:
         return None
-    return _EXACT["process"].get(n) or classify(n)
+    # macOS ps writes spaces as underscores and glues the arguments on: "Grok_Bot", "Devin_Helper_--type=gpu-process"
+    alt = re.sub(r"_--.*$", "", n).replace("_", " ").strip()
+    return _EXACT["process"].get(n) or (_EXACT["process"].get(alt) if alt != n else None) or classify(n)
 
 
 def classify_image(image):
