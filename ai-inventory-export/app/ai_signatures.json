@@ -1131,7 +1131,9 @@
     "Meta AI",
     "Perplexity",
     "Poe",
-    "grok-bot"
+    "grok-bot",
+    "Comet",
+    "Grok"
    ],
    "images": [],
    "not": [
@@ -1402,7 +1404,8 @@
    "processes": [
     "MacWhisper",
     "Wispr Flow",
-    "superwhisper"
+    "superwhisper",
+    "Wispr Flow Helper"
    ],
    "images": [],
    "not": [],
@@ -1563,7 +1566,12 @@
     }
    ],
    "processes": [
-    "codex.exe"
+    "codex.exe",
+    "codex-windows-sandbox-service",
+    "codex-computer-use",
+    "codex-computer-use-swift",
+    "codex-code-mode-host",
+    "codex-command-runner"
    ],
    "images": [],
    "not": [
@@ -1617,7 +1625,9 @@
    ],
    "processes": [
     "copilot-agent",
-    "copilot-language-server"
+    "copilot-language-server",
+    "copilot-runtime",
+    "copilot-agent-win"
    ],
    "images": [],
    "not": [],
@@ -4662,6 +4672,138 @@
    "not": [],
    "sources": [
     "https://github.com/upscayl/upscayl"
+   ]
+  },
+  {
+   "family": "Devin",
+   "group": "AI coding tools",
+   "software": [
+    "Devin"
+   ],
+   "processes": [
+    "Devin",
+    "Devin Helper",
+    "devin acp",
+    "devin-dash",
+    "devin hotkey"
+   ],
+   "images": [],
+   "packages": [],
+   "not": [
+    "devin as a host or user name (e.g. ssh devin-host): only these exact process names count"
+   ],
+   "sources": [
+    "https://devin.ai",
+    "https://cognition.ai"
+   ]
+  },
+  {
+   "family": "Google Antigravity",
+   "group": "AI coding tools",
+   "software": [
+    "Antigravity",
+    "Google Antigravity"
+   ],
+   "processes": [
+    "Antigravity",
+    "Antigravity IDE",
+    "Antigravity Helper",
+    "Antigravity IDE Helper"
+   ],
+   "images": [],
+   "packages": [],
+   "not": [],
+   "sources": [
+    "https://antigravity.google"
+   ]
+  },
+  {
+   "family": "Grammarly",
+   "group": "AI apps & assistants",
+   "software": [
+    "Grammarly",
+    "Grammarly for Windows",
+    "Grammarly Desktop",
+    "Grammarly for Mac"
+   ],
+   "processes": [
+    "Grammarly.Desktop",
+    "Grammarly Desktop",
+    "Grammarly Desktop Helper",
+    "Grammarly Desktop Update Service"
+   ],
+   "images": [],
+   "packages": [],
+   "not": [],
+   "sources": [
+    "https://www.grammarly.com/desktop"
+   ]
+  },
+  {
+   "family": "AI meeting assistants (Granola, Otter.ai, Krisp)",
+   "group": "AI apps & assistants",
+   "software": [
+    "Granola",
+    "Otter",
+    "Otter.ai",
+    "Krisp"
+   ],
+   "processes": [
+    "Granola",
+    "Granola Helper",
+    "Otter",
+    "Otter Helper",
+    "Krisp",
+    "Krisp Helper"
+   ],
+   "images": [],
+   "packages": [],
+   "not": [
+    "otter-browser (Otter Browser)"
+   ],
+   "sources": [
+    "https://www.granola.ai",
+    "https://otter.ai",
+    "https://krisp.ai"
+   ]
+  },
+  {
+   "family": "Superhuman",
+   "group": "AI apps & assistants",
+   "software": [
+    "Superhuman"
+   ],
+   "processes": [
+    "Superhuman",
+    "Superhuman.WebUI",
+    "Superhuman.Desktop",
+    "superhuman core service"
+   ],
+   "images": [],
+   "packages": [],
+   "not": [],
+   "sources": [
+    "https://superhuman.com"
+   ]
+  },
+  {
+   "family": "agent-browser (Vercel)",
+   "group": "MCP & agents",
+   "software": [],
+   "processes": [
+    "agent-browser",
+    "agent-browser-win32-x64"
+   ],
+   "images": [],
+   "packages": [
+    {
+     "eco": "npm",
+     "name": "agent-browser"
+    }
+   ],
+   "not": [],
+   "sources": [
+    "https://github.com/vercel-labs/agent-browser"
    ]
   }
  ]

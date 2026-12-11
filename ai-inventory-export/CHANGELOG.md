@@ -3,6 +3,23 @@
 All notable changes to ai-inventory-export. Versions follow semver; `python3 ai_inventory_export.py --version` prints the
 current one.
 
+## 1.2.0 (2026-12-10)
+
+New AI signatures. Version 1.1.0 made no changes to this tool.
+
+- New AI products recognised in running processes and installed software: Devin (Cognition, the renamed Windsurf
+  desktop app), Google Antigravity, Grammarly desktop, AI meeting assistants (Granola, Otter.ai, Krisp), Superhuman
+  and agent-browser (Vercel).
+- More process names for products already covered: GitHub Copilot (`copilot-runtime`, the Copilot SDK built into
+  VS Code, and `copilot-agent-win`), OpenAI Codex helper processes, Perplexity Comet, Grok and the Wispr Flow helper.
+- New IDE plugins: Agentforce Vibes and Agentforce DX (Salesforce), Azure MCP Server, Microsoft 365 Agents Toolkit,
+  Gemini CLI companion, Google Cloud Data Agent Kit and CodeCursor. New browser extensions: Ask Gemma and
+  Blackbox AI.
+- macOS process names as written by `ps`, with underscores for spaces and arguments attached
+  (`Devin_Helper_--type=gpu-process`), now match; this also fixes some existing signatures.
+- macOS browser extension list (QID 45516): the Firefox and Safari sections are now read, not only the Chrome section.
+- `unclassified.csv` lists containers whose image is only a hash by container name.
+
 ## 1.0.0 (2026-12-09)
 
 First release.

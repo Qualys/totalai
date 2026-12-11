@@ -45,6 +45,15 @@ VSCODE = {
     "ms-windows-ai-studio.windows-ai-studio": ("AI Toolkit for VS Code", "AI development"),
     "ms-toolsai.vscode-ai": ("Azure Machine Learning", "AI development"),
     "ms-toolsai.jupyter": ("Jupyter (VS Code)", "ML development"),
+    "salesforce.salesforcedx-einstein-gpt": ("Agentforce Vibes", "AI coding assistant"),
+    "salesforce.agentforce-vibes-autocomplete": ("Agentforce Vibes", "AI coding assistant"),
+    "salesforce.salesforcedx-vscode-agents": ("Agentforce DX", "AI development"),
+    "salesforce.agent-script-language-client": ("Agentforce DX", "AI development"),
+    "ms-azuretools.vscode-azure-mcp-server": ("Azure MCP Server", "AI development"),
+    "teamsdevapp.ms-teams-vscode-extension": ("Microsoft 365 Agents Toolkit", "AI development"),
+    "google.gemini-cli-vscode-ide-companion": ("Gemini CLI", "AI coding agent"),
+    "googlecloudtools.datacloud": ("Google Cloud Data Agent Kit", "AI development"),
+    "ktiays.aicursor": ("CodeCursor", "AI coding assistant"),
 }
 
 # Chrome Web Store IDs (also used by Edge for Chrome-store installs) -> (product, category)
@@ -65,6 +74,8 @@ STORE = {
     "camppjleccjaphfdbohjdohecfnoikec": ("Merlin", "AI assistant"),
     "ojnbohmppadfgpejeebfnmnknjdlckgj": ("AIPRM for ChatGPT", "AI assistant"),
     "kbfnbcaeplbcioakkpcpgfkobkghlhen": ("Grammarly", "AI writing assistant"),
+    "daeaddalijienfjkhigbifmbdckbohjg": ("Ask Gemma", "AI assistant"),
+    "mcgbeeipkmelnpldkobichboakdfaeon": ("Blackbox AI", "AI coding assistant"),
 }
 
 # Names, for browsers without a store ID (Firefox, macOS list, Edge add-ons store) and for IDE plugins.
@@ -104,6 +115,9 @@ NAMES = [
     (r"\bqodo\b", "Qodo Gen", "AI coding assistant"),
     (r"augment\s+code", "Augment Code", "AI coding assistant"),
     (r"supermaven", "Supermaven", "AI coding assistant"),
+    (r"agentforce", "Agentforce", "AI coding assistant"),
+    (r"blackbox\.?\s*ai", "Blackbox AI", "AI coding assistant"),
+    (r"ask\s+gemma", "Ask Gemma", "AI assistant"),
 ]
 _NAMES = [(re.compile(p, re.I), n, c) for p, n, c in NAMES]
 # the generic "AI" word alone ("AI Writer", "Summarize with AI") marks an unnamed AI extension
@@ -167,12 +181,21 @@ def parse(qid: int, text: str, miss=None) -> list[dict]:
             user = (re.search(r"[\\/]users[\\/]([^\\/]+)", loc, re.I) or [None, ""])[1]
             add(name, m.group(1).lower() if m else "", ver, user)
     elif qid == 45516:
+        # sections per browser ("Chrome Browser Extension List", "Safari Browser Extension List from AppExtensions" ...):
+        # Chrome lists one name per line, Firefox gives JSON fragments (,"name":"X","), Safari plist keys
+        # (<key>bundle.id (TEAMID)</key>)
         user = ""
         for l in lines:
             s = l.strip()
-            if s.lower().startswith("processing user:"):
+            if re.match(r"(processing\s+)?user:", s, re.I):
                 user = s.split(":", 1)[1].strip()
-            elif not re.search(r"extension list$", s, re.I):
+            elif re.search(r"extension list", s, re.I):
+                continue
+            elif (m := re.search(r'"name"\s*:\s*"([^"]+)"', s)):
+                add(m.group(1), "", "", user)
+            elif (m := re.match(r"<key>\s*([^<]+?)(\s*\([A-Z0-9]{10}\))?\s*</key>", s)):
+                add(m.group(1), "", "", user)
+            elif not s.startswith(("{", ",", '"', "<")):
                 add(s, "", "", user)
     elif qid == 45648:
         for l in lines[1:]:  # header: "Extention Name Installed Path Installed Version"

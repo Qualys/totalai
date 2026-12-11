@@ -147,7 +147,10 @@ def parse_containers(text: str, miss=None) -> list[dict]:
             hit = classify_command("", "", cmd)
         if not hit:
             if miss and (image or name):
-                miss("container: " + (_image_name(image) or name).lower()[:80])
+                label = _image_name(image)
+                if not label or re.fullmatch(r"sha256|(sha256:)?[0-9a-f]{12,64}", label, re.I):
+                    label = name or label
+                miss("container: " + label.lower()[:80])
             continue
         out.append({"family": hit[0], "group": hit[1], "match": hit[2], "image": image, "name": name,
                     "cmd": cmd[:400], "status": r.get("STATUS", ""), "ports": r.get("PORTS", ""), "kind": "container"})
