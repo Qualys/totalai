@@ -22,7 +22,9 @@ from ai_catalog import classify_image, classify_package, classify_software
 from qualys import Qualys, QualysError
 
 GO_MODULE = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+/[\w.-]+/")
-NOT_SUBSCRIBED = re.compile(r"HTTP (401|403|404)\b")
+NOT_SUBSCRIBED = re.compile(r"HTTP 404\b")
+# a 403 whose reply says the module is simply not part of the subscription (any other 401 / 403 is an access error)
+MODULE_OFF = re.compile(r"HTTP 403\b.*(not subscribed|not enabled|no subscription|not licensed|module is disabled)", re.I | re.S)
 
 
 def _ms(v):
@@ -34,8 +36,12 @@ def _ms(v):
 
 
 def _not_subscribed(e: QualysError) -> bool:
-    # A bad password fails earlier at "Gateway login"; a 401/403/404 here means the module is missing.
-    return bool(NOT_SUBSCRIBED.search(str(e))) and "Gateway login" not in str(e)
+    """404, or a 403 that says the module is not enabled: the module is not in the subscription (a note, not a failure).
+    401 / other 403s / a failed login are access errors and must fail the source."""
+    m = str(e)
+    if "Gateway login" in m or "OAuth client login failed" in m or "Token request" in m:
+        return False
+    return bool(NOT_SUBSCRIBED.search(m) or MODULE_OFF.search(m))
 
 
 # ── TotalAI ─────────────────────────────────────────────────────────────────
@@ -145,17 +151,22 @@ def collect_totalai(q: Qualys, progress) -> dict:
 SOFTWARE_SCOPE = "sca"  # none | in-use (images with containers) | sca (every SCA-scanned image); ~1.2 s per image call
 
 
-def _cs_paged(q: Qualys, path: str, progress, what: str, size: int = 250) -> list:
+def _cs_paged(q: Qualys, path: str, progress, what: str | None, size: int = 250, max_pages: int = 10000) -> list:
     out, page = [], 1
-    while True:
-        r = q.gw_call("GET", f"{path}{'&' if '?' in path else '?'}pageSize={size}&pageNumber={page}")
+    while page <= max_pages:
+        r = q.gw_call("GET", f"{path}{'&' if '?' in path else '?'}pageSize={size}&pageNumber={page}") or {}
         data = r.get("data") or []
         out += data
-        progress(f"{len(out)}/{r.get('count')} {what}")
-        # stop on count: asking for a page past the end is HTTP 400 "Please provide valid PageNumber or PageSize"
-        if not data or len(out) >= (r.get("count") or 0):
+        if what:
+            progress(f"{len(out)}/{r.get('count')} {what}")
+        # stop on count: asking for a page past the end is HTTP 400 "Please provide valid PageNumber or PageSize";
+        # with no count, keep going while pages come back full
+        count = r.get("count")
+        if not data or (len(out) >= count if isinstance(count, int) else len(data) < size):
             return out
         page += 1
+    progress(f"WARNING: {path.split('?')[0]}: stopped after {max_pages} pages")
+    return out
 
 
 def _eco(path: str | None):
@@ -208,12 +219,13 @@ def collect_containers(q: Qualys, progress, software_scope: str = SOFTWARE_SCOPE
 
     def software(img):
         try:
-            r = q.gw_call("GET", f"/csapi/v1.3/images/{img['sha']}/software?pageSize=1000&pageNumber=1")
+            sw = _cs_paged(q, f"/csapi/v1.3/images/{img['sha']}/software", progress, None, size=1000, max_pages=100)
         except QualysError as e:
-            failed.append(f"{img['sha'][:12]}: {e}")
+            with lock:
+                failed.append(f"{img['sha'][:12]}: {e}")
             return img, []
         found = []
-        for s in r.get("data") or []:
+        for s in sw:
             eco = _eco(s.get("packagePath"))
             if not eco and GO_MODULE.match(s.get("name") or ""):
                 eco = "Go"  # module compiled into a binary: weak on its own (e.g. an OpenAI client inside a scanner)
@@ -272,4 +284,4 @@ def collect_containers(q: Qualys, progress, software_scope: str = SOFTWARE_SCOPE
             "totals": {"images": len(images), "containers": len(containers),
                        "running": sum(1 for c in containers if c.get("state") == "RUNNING"),
                        "softwareChecked": len(todo)},
-            "failed": failed[:20]}
+            "failed": failed[:20], "failedCount": len(failed)}

@@ -3,6 +3,52 @@
 All notable changes to ai-inventory-export. Versions follow semver; `python3 ai_inventory_export.py --version` prints the
 current one.
 
+## 1.3.0 (2026-12-15)
+
+Environment variables, and fixes from a code review. No new AI signatures.
+
+- Environment variables: other common names are accepted for every setting: `QUALYS_USERNAME` / `QUALYS_PASSWORD`,
+  `QUALYS_PLATFORM`, `QUALYS_API_BASE` / `QUALYS_GATEWAY` (as other Qualys tools use them). They work in the
+  environment and in `.env`; the environment still wins.
+- Without `QUALYS_POD`, the platform is worked out from a known API or gateway URL, so one URL is enough.
+- `--pod` on the command line now wins over URLs in the environment or `.env` (before, the URLs silently won). So do
+  `platform` in the config file and `QUALYS_POD` over URLs set under other tools' names.
+- README: a Qualys permissions section, with the permission each module needs (by its Qualys name), the APIs it
+  allows and what happens without it. Read-only is enough.
+- QID 48288 (MCP server probe) replies are kept whole, and a cut-off reply still counts as AI evidence.
+- A cloud account or resource type that answers HTTP 404 (nothing there on this subscription) is a note in
+  `01-summary.csv`, not a failure: the source stays `ok` and the exit code stays 0.
+
+- `--zip` now packs only the files the run wrote. Before, it zipped the whole output folder, so a `.env`,
+  `ai-inventory.conf` or anything else in it went into the zip. The tool's own folder is refused as the output folder,
+  and so is the current folder when it holds `ai-inventory.conf` or `.env`.
+- CSV file numbers are fixed per table (`18-ai-container-images.csv` is always 18), so file names no longer shift
+  when a table is empty. Writing into a folder with an earlier export removes this tool's old `NN-<table>.csv` files
+  that the new run has no rows for; other files are left alone.
+- A host whose only AI is a browser extension or IDE plugin now gets its running processes read (extensions are
+  collected before processes).
+- One failed item no longer throws away a whole source: a failed asset (software components), batch of assets (open
+  ports) or batch of hosts (AI vulnerabilities) is recorded and the rest is still read. Such a source, and a source
+  where cloud resource types, posture accounts or container images failed, is marked `partial`; this counts as a
+  failure for the exit code (1).
+- `01-summary.csv` gets `Partial:` rows (how many items failed, and the first few), `Note:` rows when TotalAI or
+  Container Security isn't in the subscription, and the number of AI assets whose open ports could not be read.
+- TotalAI and Container Security: only HTTP 404 (or a 403 that says the module is not enabled) means "not
+  subscribed". A 401, any other 403 or a failed OAuth client login now fails the source instead of being reported as ok.
+- Container image software is read page by page (it stopped at the first 1,000 packages). Container Security and
+  CloudView paging no longer stops early when a page has no `count` / `last` field; hitting the page limit is
+  reported.
+- HTTP 429: waits as long as `Retry-After` says (or 5, 10, 20, 40 seconds, at most 60) and retries up to 4 more times.
+- Model file QIDs (45680, 45682) no longer make an asset an AI asset on their own, as the README says. The MCP
+  network probe QID 48288 counts only when the reply shows MCP (Confirmed or Likely).
+- MCP Inspector (QID 48301) and MCP info (QID 6330148) rows show as Likely instead of Not MCP.
+- Credentials are no longer forwarded when Qualys redirects to another host, and `api_url` / `gateway_url` must use
+  https. Login and token refresh are safe when several threads call the API at once.
+- An error while writing the output prints `ERROR` and exits 2 instead of a traceback.
+- `ai-inventory.conf` is also found next to `ai_inventory_export.py`, not only in the current folder.
+- New `--no-aibom` and `--no-json` options override the config file.
+- README: which output files hold command lines, and that they can contain secrets.
+
 ## 1.2.0 (2026-12-10)
 
 New AI signatures. Version 1.1.0 made no changes to this tool.

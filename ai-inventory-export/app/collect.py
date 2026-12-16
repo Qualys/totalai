@@ -31,7 +31,8 @@ CLOUD_AI_TYPES = re.compile(
 ASSET_FIELDS = ("assetId,assetUUID,assetName,address,dnsName,qwebHostId,assetType,operatingSystem,software,"
                 "cloudProvider,provider,agent,sensor,activity,riskScore,criticality,tagList,lastModifiedDate,"
                 "hardware,isContainerHost")
-SOURCES = ("assets", "detections", "processes", "extensions", "components", "exposure", "vulns", "cloud", "posture", "totalai", "containers")
+# extensions before processes: a host whose only AI is an extension still gets its processes read (ai_host_ids)
+SOURCES = ("assets", "detections", "extensions", "processes", "components", "exposure", "vulns", "cloud", "posture", "totalai", "containers")
 
 
 def ai_qids() -> list[dict]:
@@ -148,10 +149,15 @@ def collect_components(q: Qualys, progress, asset_ids: list) -> dict:
     software.category1 filter returns only components inside AI software, with their parent software.
     The two are merged on the component ID."""
     parents: dict = {}
+    failed: list = []  # one asset / page that fails is recorded; the rest are still read
     last = None
     while True:  # 1) parent software for components inside AI-category software
         path = "/rest/2.0/am/asset/component?pageSize=1000" + (f"&lastSeenAssetComponentId={last}" if last else "")
-        r = q.gw_call("POST", path, COMPONENT_FILTER, content_type="application/xml")
+        try:
+            r = q.gw_call("POST", path, COMPONENT_FILTER, content_type="application/xml")
+        except QualysError as e:
+            failed.append(f"parent software list: {e}")
+            break
         items = r.get("assetComponentsList") or []
         for it in items:
             c = it.get("component") or {}
@@ -172,7 +178,12 @@ def collect_components(q: Qualys, progress, asset_ids: list) -> dict:
             path = f"/rest/2.0/am/asset/component/{aid}?pageSize=1000"
             if last:
                 path += f"&lastSeenAssetComponentId={last}"
-            r = q.gw_call("POST", path, "", content_type="application/xml")
+            try:
+                r = q.gw_call("POST", path, "", content_type="application/xml")
+            except QualysError as e:
+                with lock:
+                    failed.append(f"asset {aid}: {e}")
+                break
             items = r.get("componentsList") or []
             for c in items:
                 got.append({
@@ -192,7 +203,7 @@ def collect_components(q: Qualys, progress, asset_ids: list) -> dict:
 
     with cf.ThreadPoolExecutor(4) as ex:
         list(ex.map(one, asset_ids))
-    return {"components": out, "assetsChecked": len(asset_ids)}
+    return {"components": out, "assetsChecked": len(asset_ids), "failed": failed}
 
 
 def ai_asset_ids(data: dict) -> list:
@@ -251,7 +262,7 @@ def _parse_detections(xml: str, hosts: dict, dets: list) -> str | None:
                       "cloud": _txt(h, "CLOUD_PROVIDER"), "lastScan": _txt(h, "LAST_SCAN_DATETIME")}
         for d in h.iter("DETECTION"):
             res = _txt(d, "RESULTS") or ""
-            limit = 50000 if int(_txt(d, "QID") or 0) in (45680, 45682) else 2000  # model-file lists are kept whole
+            limit = 50000 if int(_txt(d, "QID") or 0) in (45680, 45682, 48288) else 2000  # model-file lists / MCP replies kept whole
             dets.append({"hostId": hosts[hid]["hostId"], "qid": int(_txt(d, "QID")), "status": _txt(d, "STATUS"),
                          "firstFound": _txt(d, "FIRST_FOUND_DATETIME"), "lastFound": _txt(d, "LAST_FOUND_DATETIME"),
                          "port": _txt(d, "PORT"), "results": res[:limit], "truncated": len(res) > limit})
@@ -371,15 +382,20 @@ def ai_host_ids(data: dict) -> list:
 
 
 # ── TotalCloud AI resources ─────────────────────────────────────────────────
+def _not_available(e: Exception) -> bool:
+    """HTTP 404: the resource type / account has nothing on this subscription - expected, not a failed read."""
+    return "HTTP 404" in str(e)
+
+
 def collect_cloud(q: Qualys, progress) -> dict:
     types = q.gw_call("GET", "/cloudview-api/rest/v1/resourceTypes")
-    out, failed, counts = [], [], {}
+    out, failed, na = [], [], []
     for cloud, lst in (types or {}).items():
         for t in lst:
             rt = t.get("resourceType") or ""
             if not CLOUD_AI_TYPES.search(rt):
                 continue
-            marker, got = None, 0
+            marker = None
             while True:
                 path = f"/cloudview-api/rest/v2/resource/{rt}/{cloud}?pageSize=1000"
                 if marker:
@@ -387,20 +403,17 @@ def collect_cloud(q: Qualys, progress) -> dict:
                 try:
                     r = q.gw_call("GET", path)
                 except QualysError as e:
-                    failed.append(f"{cloud}/{rt}: {e}")
+                    (na if _not_available(e) else failed).append(f"{cloud}/{rt}: {e}")
                     break
                 for it in r.get("content") or []:
                     if it.get("deletedFromCloud"):
                         continue
                     out.append(_slim_cloud(it, cloud, rt, t.get("displayName")))
-                    got += 1
                 if not r.get("hasNext") or not r.get("marker"):
                     break
                 marker = r["marker"]
-            if got:
-                counts[f"{cloud}/{rt}"] = got
             progress(f"{len(out)} cloud AI resources ({cloud} {t.get('displayName') or rt})")
-    return {"resources": out, "failed": failed}
+    return {"resources": out, "failed": failed, "notAvailable": na}
 
 
 def account_from_id(rid) -> str | None:
@@ -416,15 +429,21 @@ POSTURE_CLOUDS = ("AWS", "AZURE", "GCP")  # OCI has no AI controls
 AI_POLICY = "AI Service Best Practices Policy"
 
 
-def _cv_paged(q: Qualys, path: str, size: int, key: str = "content", max_pages: int = 200) -> list:
-    """CloudView paging is pageNo (0-based). The controls catalogue has no page envelope: stop on a short page."""
+def _cv_paged(q: Qualys, path: str, size: int, key: str = "content", max_pages: int = 200, capped: list | None = None) -> list:
+    """CloudView paging is pageNo (0-based). Stop on "last" when the page envelope has it, else on a short page.
+    Hitting max_pages is recorded in `capped` (the data is incomplete)."""
     rows, page = [], 0
     sep = "&" if "?" in path else "?"
-    while page < max_pages:
+    while True:
+        if page >= max_pages:
+            if capped is not None:
+                capped.append(f"{path.split('?')[0]}: stopped after {max_pages} pages of {size}, results are incomplete")
+            break
         r = q.gw_call("GET", f"{path}{sep}pageSize={size}&pageNo={page}") or {}
         got = r.get(key) or []
         rows += got
-        if (len(got) < size) if key != "content" else (r.get("last", True) or not got):
+        last = r.get("last") if key == "content" else None
+        if not got or (last if isinstance(last, bool) else len(got) < size):
             break
         page += 1
     return rows
@@ -435,9 +454,9 @@ def collect_posture(q: Qualys, progress, cloud: list) -> dict:
     accounts = sorted({(r["cloud"].upper(), str(r.get("account") or account_from_id(r.get("resourceId"))))
                        for r in cloud if r.get("cloud", "").upper() in POSTURE_CLOUDS
                        and (r.get("account") or account_from_id(r.get("resourceId")))})
-    controls, failed, results = {}, [], []
+    controls, failed, results, na = {}, [], [], []
     for csp in sorted({c for c, _ in accounts}):
-        for c in _cv_paged(q, f"/cloudview-api/rest/v1/controls/metadata/list?filter=provider%3A{csp}", 300, "control"):
+        for c in _cv_paged(q, f"/cloudview-api/rest/v1/controls/metadata/list?filter=provider%3A{csp}", 300, "control", capped=failed):
             pol = [p for p in (c.get("policyNames") or []) if p == f"{'Azure' if csp == 'AZURE' else csp} {AI_POLICY}"
                    or p.endswith(AI_POLICY)]
             if pol:
@@ -448,9 +467,9 @@ def collect_posture(q: Qualys, progress, cloud: list) -> dict:
         progress(f"{sum(1 for k in controls if k.startswith(csp + ':'))} {csp} AI controls")
     for csp, acct in accounts:
         try:
-            evals = _cv_paged(q, f"/cloudview-api/rest/v1/{csp.lower()}/evaluations/{acct}", 300)
+            evals = _cv_paged(q, f"/cloudview-api/rest/v1/{csp.lower()}/evaluations/{acct}", 300, capped=failed)
         except QualysError as e:
-            failed.append(f"{csp} {acct}: {e}")
+            (na if _not_available(e) else failed).append(f"{csp} {acct}: {e}")
             continue
         for ev in evals:
             cid = str(ev.get("controlId") or "")
@@ -458,9 +477,9 @@ def collect_posture(q: Qualys, progress, cloud: list) -> dict:
             if f"{csp}:{cid}" not in controls or not n:
                 continue
             try:
-                rows = _cv_paged(q, f"/cloudview-api/rest/v1/{csp.lower()}/evaluations/{acct}/resources/{cid}", 50)
+                rows = _cv_paged(q, f"/cloudview-api/rest/v1/{csp.lower()}/evaluations/{acct}/resources/{cid}", 50, capped=failed)
             except QualysError as e:
-                failed.append(f"{csp} {acct} control {cid}: {e}")
+                (na if _not_available(e) else failed).append(f"{csp} {acct} control {cid}: {e}")
                 continue
             for r in rows:
                 results.append({"cloud": csp, "account": acct, "cid": cid, "resourceId": r.get("resourceId"),
@@ -469,7 +488,8 @@ def collect_posture(q: Qualys, progress, cloud: list) -> dict:
                                 "evidence": [f"{e.get('settingName')}: {e.get('actualValue')}"
                                              for e in (r.get("evidences") or [])[:3]]})
         progress(f"{csp} {acct}: {len(results)} AI control results")
-    return {"controls": list(controls.values()), "results": results, "failed": failed, "accounts": len(accounts)}
+    return {"controls": list(controls.values()), "results": results, "failed": failed, "notAvailable": na,
+            "accounts": len(accounts)}
 
 
 def _slim_cloud(it: dict, cloud: str, rt: str, type_name: str | None) -> dict:
@@ -522,6 +542,15 @@ def collect(q: Qualys, platform: str, progress=lambda src, msg: None, only=SOURC
             else:
                 snap["data"][src] = COLLECTORS[src](q, say)
             status, msg = "ok", ""
+            na = snap["data"][src].get("notAvailable") or []
+            if na:  # HTTP 404 for some accounts / types: expected (nothing there), noted but still ok
+                msg = f"{len(na)} not available: {na[0]}"
+            bad = snap["data"][src].get("failed") or []
+            if bad:  # some items / pages failed: the data is incomplete (counts as a failed source for the exit code)
+                n = snap["data"][src].get("failedCount") or len(bad)
+                status, msg = "partial", f"{n} failed: {bad[0]}"
+                if any(x.startswith("WARNING") or "stopped after" in x for x in bad):
+                    progress(src, "WARNING: page limit reached, results are incomplete")
         except QualysError as e:
             status, msg = "error", str(e)
         except Exception as e:  # unexpected: keep the other sources

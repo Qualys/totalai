@@ -119,6 +119,7 @@ def collect_exposure(q: Qualys, progress, asset_ids: list, hints: dict | None = 
     "notInCsamSearch" (fallback for those: VMDR IG QIDs 82023 open TCP / 82004 open UDP services)."""
     hints = hints or {}
     rows, seen, with_ports = [], set(), 0
+    failed, unread = [], set()  # a failed chunk is recorded and skipped; its assets are not "not in CSAM search"
     for i in range(0, len(asset_ids), 100):
         chunk = asset_ids[i:i + 100]
         flt = {"filters": [{"field": "asset.id", "operator": "IN", "value": ",".join(map(str, chunk))}]}
@@ -127,7 +128,12 @@ def collect_exposure(q: Qualys, progress, asset_ids: list, hints: dict | None = 
             path = "/rest/2.0/search/am/asset?pageSize=100&includeFields=assetId,qwebHostId,openPort"
             if last:
                 path += f"&lastSeenAssetId={last}"
-            r = q.gw_call("POST", path, flt)  # no match -> empty body -> {}
+            try:
+                r = q.gw_call("POST", path, flt)  # no match -> empty body -> {}
+            except QualysError as e:
+                failed.append(f"assets {i + 1}-{i + len(chunk)}: {e}")
+                unread.update(a for a in chunk if a not in seen)
+                break
             for a in (r.get("assetListData") or {}).get("asset") or []:
                 aid = a.get("assetId")
                 seen.add(aid)
@@ -150,7 +156,7 @@ def collect_exposure(q: Qualys, progress, asset_ids: list, hints: dict | None = 
                 break
             last = r["lastSeenAssetId"]
     return {"ports": rows, "assetsChecked": len(seen), "assetsWithPorts": with_ports,
-            "notInCsamSearch": [a for a in asset_ids if a not in seen]}
+            "notInCsamSearch": [a for a in asset_ids if a not in seen and a not in unread], "failed": failed}
 
 
 # ── Vulnerabilities on AI hosts (VMDR detection API) ────────────────────────
@@ -178,14 +184,18 @@ def collect_vulns(q: Qualys, progress, host_ids: list, severities: str = "3-5", 
             "truncation_limit": "100", "output_format": "XML"}
     if qids:
         base["qids"] = ",".join(map(str, qids))
-    hosts, dets, page = {}, [], 0
+    hosts, dets, page, failed = {}, [], 0, []
     for i in range(0, len(host_ids), 500):
         params = dict(base, ids=",".join(map(str, host_ids[i:i + 500])))
         while True:
             page += 1
-            root = ET.fromstring(q.api_call(DETECTION, params))
-            if root.tag == "SIMPLE_RETURN":
-                raise QualysError(f"VM detection API: {root.findtext('RESPONSE/TEXT')}")
+            try:  # one failed batch is recorded; the other batches are still read
+                root = ET.fromstring(q.api_call(DETECTION, params))
+                if root.tag == "SIMPLE_RETURN":
+                    raise QualysError(f"VM detection API: {root.findtext('RESPONSE/TEXT')}")
+            except (QualysError, ET.ParseError) as e:
+                failed.append(f"hosts {i + 1}-{min(i + 500, len(host_ids))}: {e}")
+                break
             for h in root.iter("HOST"):
                 hid = int(_txt(h, "ID") or 0)
                 hosts[hid] = {"hostId": hid,
@@ -209,4 +219,4 @@ def collect_vulns(q: Qualys, progress, host_ids: list, severities: str = "3-5", 
                 break
             params = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(w.text.strip()).query).items()}
     return {"hosts": list(hosts.values()), "detections": dets, "hostsRequested": len(host_ids),
-            "aiProductVulns": sum(1 for d in dets if d["aiProduct"])}
+            "aiProductVulns": sum(1 for d in dets if d["aiProduct"]), "failed": failed}
