@@ -14,7 +14,7 @@ Paging: hasMore + lastSeenAssetId.
   python3 csam_fetch.py --env-file .env installed --from-xml detections.xml -o installed.json
   python3 csam_fetch.py --env-file .env ai -o ai_assets.json
 """
-import argparse, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, http.client, json, os, re, socket, sys, time, urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 
 GATEWAYS = {"us01": "https://gateway.qg1.apps.qualys.com", "us02": "https://gateway.qg2.apps.qualys.com",
@@ -26,6 +26,9 @@ SW_KEYS = ("fullName", "productName", "publisher", "version", "category1", "cate
            "isPackage", "installPath", "discoverySources", "lastUseDate", "installDate")
 UA = "mcp-to-totalai/1.0"  # explicit: Cloudflare (error 1010) blocks Python-urllib's default UA
 log = lambda *a: print(*a, file=sys.stderr, flush=True)
+MAX_PAGES = 10000                                  # hard stop for hasMore paging
+# network hiccups worth a retry (HTTPError is handled separately, before these)
+RETRYABLE = (urllib.error.URLError, TimeoutError, socket.timeout, http.client.IncompleteRead, ConnectionResetError)
 
 def token(gw, user, pw):
     req = urllib.request.Request(gw + "/auth", method="POST", data=urllib.parse.urlencode(
@@ -41,7 +44,7 @@ def search(gw, tok, filters, page_size=100, what="CSAM search", include=None):
     include: CSAM includeFields value. softwareComponent is ONLY returned when asked for this way
     (and then the default blocks such as softwareListData are left out)."""
     last, page = None, 0
-    while True:
+    while page < MAX_PAGES:
         q = {"pageSize": page_size}
         if include:
             q["includeFields"] = include
@@ -62,13 +65,24 @@ def search(gw, tok, filters, page_size=100, what="CSAM search", include=None):
                 if e.code in (429, 500, 502, 503, 504) and attempt < 4:
                     log(f"  {what}: HTTP {e.code}, retry in {30 * (attempt + 1)}s"); time.sleep(30 * (attempt + 1)); continue
                 sys.exit(f"{what}: HTTP {e.code} {body}")
+            except RETRYABLE as e:
+                why = getattr(e, "reason", None) or type(e).__name__
+                if attempt < 4:
+                    log(f"  {what}: {why}, retry in {30 * (attempt + 1)}s"); time.sleep(30 * (attempt + 1)); continue
+                sys.exit(f"{what}: {why}")
         page += 1
         assets = (d.get("assetListData") or {}).get("asset") or []
         log(f"  {what} page {page}: {len(assets)} assets in {time.time() - t0:.1f}s (total count {d.get('count')})")
         yield from assets
         if not d.get("hasMore") or not assets:
             return
-        last = d.get("lastSeenAssetId")
+        nxt = d.get("lastSeenAssetId")
+        if not nxt or str(nxt) == str(last):          # hasMore but no new cursor: paging would loop
+            log(f"  WARNING {what}: hasMore but lastSeenAssetId is {'missing' if not nxt else 'repeated'} - "
+                "stopped paging (results may be incomplete)")
+            return
+        last = nxt
+    log(f"  WARNING {what}: stopped after {MAX_PAGES} pages")
 
 def slim(a, sw_filter=None):
     os_ = a.get("operatingSystem") or {}
@@ -165,10 +179,8 @@ def asset_state(a):
                 created=_ms((inv or {}).get("created")))
 
 def load_env(path):
-    for line in open(path):
-        m = re.match(r"\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(.*?)\s*$", line)
-        if m and not line.lstrip().startswith("#"):
-            os.environ.setdefault(m.group(1), m.group(2).strip("'\""))
+    from mcp_scan_prep import load_env as _load       # one .env parser (quotes, ' #' comments, BOM)
+    _load(path)
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

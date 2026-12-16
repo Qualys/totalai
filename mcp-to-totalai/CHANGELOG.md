@@ -14,6 +14,60 @@ To upgrade, replace the whole folder but keep your `.env` and `out/`.
 
 ---
 
+## 1.1.0 (2026-12-15)
+
+Environment variables, and bug fixes. No change to commands or the CSV format; existing CSVs keep working.
+
+**Environment variables**
+- Everything the `.env` file holds can now come from the environment instead, with no `.env` at all
+  (`QUALYS_USER=your_api_user QUALYS_PASS=your_password QUALYS_POD=ca01 ./run.sh check`). Environment variables win over `.env`.
+- Other common names are accepted: `QUALYS_USERNAME` / `QUALYS_PASSWORD`, `QUALYS_PLATFORM` for the platform.
+- A private or custom platform can be set with `QUALYS_API_URL` + `QUALYS_GATEWAY_URL` (or `QUALYS_API_BASE` /
+  `QUALYS_GATEWAY`) instead of `--api` / `--gateway`. Only https URLs are accepted.
+- Without `QUALYS_POD`, the platform is worked out from a known API or gateway URL (`gateway.qg1.apps.qualys.ca` is ca01).
+
+**Docs**
+- REQUIREMENTS.md lists the Qualys permissions each command needs (by their Qualys names) and the APIs they allow:
+  a reader user is enough for `check`, `plan` and `status`; `apply` needs TotalAI asset create and Scan Launch.
+
+**Detection**
+- The listen port is read from `--port`, then an MCP-named variable (`MCP_PORT=`, `FASTMCP_PORT=`), then `PORT=`,
+  `SERVER_PORT=`, `HTTP_PORT=` and similar. Another service's port (`DB_PORT=5432`, `REDIS_PORT=6379`) never counts.
+- When the QID 48288 handshake answered at `/` and the command line had no MCP path, the asset now uses `/` instead
+  of the assumed `/mcp`, so the scan does not hit a missing path.
+
+**apply**
+- Running `apply` again is now really safe. A `FAILED` row keeps its action (`create`, or `rescan` when the asset
+  was created but the scan failed) and its error, so the next `apply` retries it instead of skipping it.
+- The same MCP server URL is never created twice in one run: a second row with the same URL is set to `skip`
+  with a "duplicate" warning.
+- A `rescan` row whose URL is no longer found in TotalAI, but which has a `totalai_asset_id`, is rescanned by that
+  ID instead of creating a new asset.
+- With `--auth-type`, when more than one asset will be created, `apply` lists the hosts and warns before asking
+  that the same credential will be set on all of them.
+- `rescan` with `--no-scan` is reported as `NOT SCANNED (--no-scan)` instead of `CREATED`.
+- TotalAI calls are retried on HTTP 429, on 5xx for read-only calls, and on network errors (2, 4 and 8 seconds,
+  or the server's Retry-After). A create or scan launch is never sent twice.
+- A non-numeric scanner appliance or tag ID now gives a clear error on that row.
+
+**plan**
+- A fresh QID 48288 MCP handshake on `/` now marks the server `confirmed`.
+- MCP servers on a public address without cloud metadata (for example on-prem) are `external` /
+  `external-unverified` instead of `internal`.
+- More private addresses are recognised: 100.64.0.0/10, link-local, IPv6 private and link-local, `*.internal`,
+  `*.local` and `ip-10-…` host names.
+- `DB_PORT=5432` and similar variables are no longer taken as the MCP port; an explicit `--port` wins.
+- Internal scanner choice prefers appliances that TotalAI can launch.
+- GCP instances in state `TERMINATED` (stopped) are listed as stopped instead of dropped; any Azure
+  "deallocated" state is treated as stopped.
+- `--verdicts` now narrows the QID 48288 verdicts used (the default is unchanged).
+
+**General**
+- `.env` values may carry a comment (`QUALYS_POD=us02   # my platform`) and may be quoted.
+- More network errors (timeouts, connection resets, cut-off replies) are retried.
+- Paging stops with a warning if an API keeps returning the same page, instead of looping.
+- `status` no longer stops on an unexpected scan date format.
+
 ## 1.0.1 (2026-12-07)
 
 Documentation only. No change to commands, options or the CSV format.
