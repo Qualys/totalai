@@ -9,12 +9,46 @@ import base64
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 UA = "ai-inventory-view/1.0"
+sleep = time.sleep  # module-level so tests can patch it
+RATE_LIMIT_RETRIES = 4  # HTTP 429: retries on top of the normal ones, waiting Retry-After or 5, 10, 20, 40 s (max 60)
+
+
+class _RedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Never forward credentials to another host (or over plain http) when a redirect is followed."""
+    SECRET = ("Authorization", "Clientid", "Clientsecret")
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            old, nu = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(new.full_url)
+            if (old.hostname, old.port) != (nu.hostname, nu.port) or nu.scheme != "https":
+                for h in self.SECRET:
+                    new.headers.pop(h, None)
+                    new.unredirected_hdrs.pop(h, None)
+        return new
+
+
+_OPENER = urllib.request.build_opener(_RedirectHandler)  # keeps the default proxy / HTTPS handlers
+
+
+def _urlopen(req, timeout):
+    return _OPENER.open(req, timeout=timeout)
+
+
+def _rate_wait(e: urllib.error.HTTPError, n: int) -> float:
+    """Seconds to wait before rate-limit retry n (0-based): Retry-After when the server sends one, else 5, 10, 20, 40; max 60."""
+    try:
+        ra = float((e.headers or {}).get("Retry-After") or "")
+    except (TypeError, ValueError):
+        ra = None
+    return min(60.0, ra if ra is not None and ra >= 0 else 5.0 * 2 ** n)
 
 PLATFORMS = {  # short name -> (VM API, gateway). Source: https://www.qualys.com/platform-identification
     "us01": ("https://qualysapi.qualys.com", "https://gateway.qg1.apps.qualys.com"),
@@ -65,10 +99,42 @@ def load_env(path: str | None) -> dict:
                     if k.startswith("export "):
                         k = k[7:].strip()
                     env[k] = _unquote(v.strip())
-    for k in ("QUALYS_USER", "QUALYS_PASS", "QUALYS_CLIENT_ID", "QUALYS_CLIENT_SECRET", "QUALYS_POD", "QUALYS_API_URL", "QUALYS_GATEWAY_URL"):
-        if os.environ.get(k):
-            env[k] = os.environ[k]
+    file_keys = set(env)
+    for k in ENV_ALIASES:  # other common names in the file count as the canonical one (canonical wins)
+        for alias in ENV_ALIASES[k]:
+            if not env.get(k) and env.get(alias):
+                env[k] = env[alias]
+    from_alias = set()
+    for k in ENV_ALIASES:  # environment variables win over the file, canonical name first
+        for name in (k, *ENV_ALIASES[k]):
+            if os.environ.get(name):
+                env[k] = os.environ[name]
+                if name != k:
+                    from_alias.add(k)
+                break
+    if env.get("QUALYS_POD"):  # an explicit platform beats URLs that only came from other tools' names
+        for k in ("QUALYS_API_URL", "QUALYS_GATEWAY_URL"):
+            if k in from_alias or (k not in os.environ and k not in file_keys):
+                env.pop(k, None)
     return env
+
+
+# canonical environment name -> other names accepted for it (QUALYS_USERNAME / QUALYS_API_BASE / ... as other Qualys tools use)
+ENV_ALIASES = {
+    "QUALYS_USER": ("QUALYS_USERNAME",), "QUALYS_PASS": ("QUALYS_PASSWORD",),
+    "QUALYS_CLIENT_ID": (), "QUALYS_CLIENT_SECRET": (),
+    "QUALYS_POD": ("QUALYS_PLATFORM",),
+    "QUALYS_API_URL": ("QUALYS_API_BASE", "QUALYS_API_SERVER"), "QUALYS_GATEWAY_URL": ("QUALYS_GATEWAY",),
+}
+
+
+def pod_from_url(url: str | None) -> str | None:
+    """A known platform's VM API or gateway URL -> its key ('https://gateway.qg1.apps.qualys.ca' -> 'ca01')."""
+    u = (url or "").strip().rstrip("/").lower()
+    for pod, urls in PLATFORMS.items():
+        if u and u in urls:
+            return pod
+    return None
 
 
 def normalize_pod(v) -> str:
@@ -86,11 +152,14 @@ def endpoints(env: dict) -> tuple[str, str]:
     """(VM API base, gateway base) from QUALYS_POD, or explicit QUALYS_API_URL + QUALYS_GATEWAY_URL."""
     api, gw = env.get("QUALYS_API_URL"), env.get("QUALYS_GATEWAY_URL")
     if api and gw:
+        for k, v in (("QUALYS_API_URL", api), ("QUALYS_GATEWAY_URL", gw)):
+            if not v.lower().startswith("https://"):
+                raise QualysError(f"{k} must start with https:// (got {v.split('?')[0][:80]})")
         return api.rstrip("/"), gw.rstrip("/")
-    pod = normalize_pod(env.get("QUALYS_POD"))
+    pod = normalize_pod(env.get("QUALYS_POD")) if env.get("QUALYS_POD") else (pod_from_url(api) or pod_from_url(gw) or "")
     if pod not in PLATFORMS:
         raise QualysError(f"Set QUALYS_POD to one of: {' '.join(PLATFORMS)} "
-                          "(or set both QUALYS_API_URL and QUALYS_GATEWAY_URL)")
+                          "(or set both QUALYS_API_URL and QUALYS_GATEWAY_URL, or one of them for a known platform)")
     return PLATFORMS[pod]
 
 
@@ -120,6 +189,11 @@ class Qualys:
         self.timeout = timeout
         self._tok, self._tok_at = None, 0.0
         self.calls = 0
+        self._lock = threading.Lock()  # token login / refresh and the call counter are shared by worker threads
+
+    def _count(self) -> None:
+        with self._lock:
+            self.calls += 1
 
     # ── gateway (JWT) ───────────────────────────────────────────────────
     def _client_token(self) -> str:
@@ -130,7 +204,7 @@ class Qualys:
             req = urllib.request.Request(self.gw + path, b"", {"clientId": self.client_id, "clientSecret": self._secret,
                                                                "User-Agent": UA}, method="POST")
             try:
-                with urllib.request.urlopen(req, timeout=60) as r:
+                with _urlopen(req, timeout=60) as r:
                     tok = r.read().decode().strip()
                 if tok.count(".") == 2:
                     return tok
@@ -144,6 +218,15 @@ class Qualys:
         raise QualysError(f"OAuth client login failed (check the client ID / secret and that the client is enabled): {last}")
 
     def token(self) -> str:
+        with self._lock:
+            return self._token()
+
+    def _drop_token(self, bad: str) -> None:
+        with self._lock:
+            if self._tok == bad:  # another thread may already have logged in again
+                self._tok = None
+
+    def _token(self) -> str:
         if not self._tok or time.time() - self._tok_at > 3000:
             if self.client_id:
                 self._tok, self._tok_at = self._client_token(), time.time()
@@ -152,7 +235,7 @@ class Qualys:
             req = urllib.request.Request(self.gw + "/auth", data, {
                 "Content-Type": "application/x-www-form-urlencoded", "User-Agent": UA})
             try:
-                with urllib.request.urlopen(req, timeout=60) as r:
+                with _urlopen(req, timeout=60) as r:
                     self._tok = r.read().decode().strip()
             except urllib.error.HTTPError as e:
                 raise _http_error(e, "Gateway login") from None
@@ -164,8 +247,10 @@ class Qualys:
     def gw_call(self, method: str, path: str, body=None, content_type: str = "application/json",
                 retries: int = 3, ok_empty=(204,)):
         """Gateway call. JSON response -> dict/list; 204 / empty -> {}."""
-        for attempt in range(retries):
-            h = {"Authorization": "Bearer " + self.token(), "User-Agent": UA, "Accept": "application/json"}
+        attempt, limited = 0, 0
+        while attempt < retries:
+            tok = self.token()
+            h = {"Authorization": "Bearer " + tok, "User-Agent": UA, "Accept": "application/json"}
             data = None
             if body is not None:
                 data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
@@ -173,51 +258,68 @@ class Qualys:
             elif method == "POST":
                 data = b""
             req = urllib.request.Request(self.gw + path, data, h, method=method)
-            self.calls += 1
+            self._count()
+            attempt += 1
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                with _urlopen(req, timeout=self.timeout) as r:
                     if r.status in ok_empty:
                         return {}
                     txt = r.read().decode()
                 return json.loads(txt) if txt.strip() else {}
             except urllib.error.HTTPError as e:
-                if e.code == 401 and attempt == 0:
-                    self._tok = None
+                if e.code == 401 and attempt == 1:
+                    self._drop_token(tok)
                     e.close()
                     continue
-                if e.code in (429, 502, 503, 504) and attempt < retries - 1:
+                if e.code == 429 and limited < RATE_LIMIT_RETRIES:
+                    wait = _rate_wait(e, limited)
+                    limited += 1
+                    attempt -= 1  # rate limiting has its own retry budget
                     e.close()
-                    time.sleep(5 * (attempt + 1))
+                    sleep(wait)
+                    continue
+                if e.code in (502, 503, 504) and attempt < retries:
+                    e.close()
+                    sleep(5 * attempt)
                     continue
                 raise _http_error(e, f"{method} {path.split('?')[0]}") from None
             except (urllib.error.URLError, TimeoutError) as e:
-                if attempt < retries - 1:
-                    time.sleep(5 * (attempt + 1))
+                if attempt < retries:
+                    sleep(5 * attempt)
                     continue
                 raise QualysError(f"Cannot reach {self.gw} ({getattr(e, 'reason', e)}) - check network / proxy") from None
         raise QualysError(f"{method} {path.split('?')[0]}: gave up after {retries} attempts")
 
     # ── VM API (Basic auth, XML) ────────────────────────────────────────
     def api_call(self, path: str, params: dict, retries: int = 3) -> str:
-        for attempt in range(retries):
+        attempt, limited = 0, 0
+        while attempt < retries:
             # OAuth client: the same JWT works on the classic API (/api/2.0 and later); otherwise Basic auth
             auth = ("Bearer " + self.token()) if self.client_id else \
                 "Basic " + base64.b64encode(f"{self.user}:{self._pw}".encode()).decode()
             h = {"Authorization": auth, "X-Requested-With": UA, "User-Agent": UA}
             req = urllib.request.Request(self.api + path, urllib.parse.urlencode(params).encode(), h, method="POST")
-            self.calls += 1
+            self._count()
+            attempt += 1
             try:
-                with urllib.request.urlopen(req, timeout=1800) as r:
+                with _urlopen(req, timeout=1800) as r:
                     return r.read().decode("utf-8", "replace")
             except urllib.error.HTTPError as e:
-                if e.code in (409, 429, 502, 503, 504) and attempt < retries - 1:  # 409 = concurrency limit
+                if e.code == 429 and limited < RATE_LIMIT_RETRIES:
+                    wait = _rate_wait(e, limited)
+                    limited += 1
+                    attempt -= 1
                     e.close()
-                    time.sleep(15 * (attempt + 1))
+                    sleep(wait)
+                    continue
+                if e.code in (409, 502, 503, 504) and attempt < retries:  # 409 = concurrency limit
+                    e.close()
+                    sleep(15 * attempt)
                     continue
                 raise _http_error(e, f"POST {path}") from None
             except (urllib.error.URLError, TimeoutError) as e:
-                if attempt < retries - 1:
-                    time.sleep(10 * (attempt + 1))
+                if attempt < retries:
+                    sleep(10 * attempt)
                     continue
                 raise QualysError(f"Cannot reach {self.api} ({getattr(e, 'reason', e)}) - check network / proxy") from None
         raise QualysError(f"POST {path}: gave up after {retries} attempts")
