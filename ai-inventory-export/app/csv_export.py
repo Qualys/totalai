@@ -57,7 +57,7 @@ CONFIG_KEYS = dict([("platform", "QUALYS_POD"), ("client_id", "QUALYS_CLIENT_ID"
                     ("username", "QUALYS_USER"), ("password", "QUALYS_PASS"), ("api_url", "QUALYS_API_URL"),
                     ("gateway_url", "QUALYS_GATEWAY_URL")])
 OUTPUT_KEYS = {"folder": str, "zip": bool, "aibom": bool, "json": bool, "json_unclassified": bool, "window_days": int,
-               "all_components": bool, "save_snapshot": bool}
+               "all_components": bool, "save_snapshot": bool, "tags": str}
 
 
 def load_config(path: str | None, output_keys: dict | None = None) -> tuple[dict, dict]:
@@ -180,7 +180,10 @@ def main(argv=None) -> int:
     ap.add_argument("--pod", choices=sorted(PLATFORMS), help="Qualys platform (default: platform in the config file, or QUALYS_POD)")
     ap.add_argument("--out", help="output folder (default ./ai-inventory-<pod>-<YYYYMMDD-HHMMSS>)")
     ap.add_argument("--zip", action="store_true", help="also write <out>.zip")
-    ap.add_argument("--window", type=int, metavar="DAYS", help="only assets seen in the last DAYS days (default 0 = all)")
+    ap.add_argument("--window", type=int, metavar="DAYS", help="only assets seen in the last DAYS days (default 0 = all); "
+                    "VM detections older than that are not fetched either")
+    ap.add_argument("--tags", metavar="TAG[,TAG]", help="only assets with any of these Qualys asset tags (names, "
+                    "comma-separated): AI assets and every VM detection call. Use it to split a large subscription")
     ap.add_argument("--all-components", action="store_true", help="list every software component on AI assets, not only AI ones")
     ap.add_argument("--aibom", action=argparse.BooleanOptionalAction, default=None,
                     help="also write ai-bom.cdx.json, a CycloneDX 1.6 AI bill of materials (--no-aibom: not even if the config says so)")
@@ -202,6 +205,7 @@ def main(argv=None) -> int:
     # command line > config file > defaults
     a.out = a.out or conf.get("folder")
     a.window = a.window if a.window is not None else conf.get("window_days", 0)
+    a.tags = [t.strip() for t in (a.tags if a.tags is not None else conf.get("tags", "")).split(",") if t.strip()]
     for k in ("zip", "json_unclassified", "all_components", "save_snapshot"):
         setattr(a, k, getattr(a, k) or conf.get(k, False))
     no_json = a.json is False  # --no-json
@@ -222,8 +226,9 @@ def main(argv=None) -> int:
             name, calls = Path(a.snapshot).name, 0
         else:
             q, plat = _client(a.env_file, a.pod, conf_env)
-            _log(f"ai-inventory-export {__version__}: collecting from {plat} (read-only)")
-            snap = collect_mod.collect(q, plat, lambda s, m: _log(f"{s:<11} {m}"))
+            scope = (f", tags {', '.join(a.tags)}" if a.tags else "") + (f", last {a.window} days" if a.window else "")
+            _log(f"ai-inventory-export {__version__}: collecting from {plat} (read-only{scope})")
+            snap = collect_mod.collect(q, plat, lambda s, m: _log(f"{s:<11} {m}"), tags=a.tags, days=a.window)
             snap["version"] = __version__
             snap["catalog"] = catalog.info()
             name, calls = f"{plat}-{time.strftime('%Y%m%d-%H%M%S')}", q.calls

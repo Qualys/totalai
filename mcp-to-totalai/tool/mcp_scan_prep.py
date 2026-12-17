@@ -85,8 +85,37 @@ RETRYABLE = (urllib.error.URLError, TimeoutError, socket.timeout, http.client.In
 log = lambda *a: print(*a, file=sys.stderr, flush=True)
 
 # ================================================================ HTTP
-def _open(req, timeout, what, retries=4):
-    """urlopen with backoff on 409 (VM API concurrency limit) / 429 / 5xx."""
+# Seconds one VM API request may take. A detection call over a whole large subscription can be slow (Qualys reads every
+# host before it answers), so this is generous; a page that still times out is asked for again in half the size.
+API_TIMEOUT = int(os.environ.get("QUALYS_API_TIMEOUT") or 900)
+MIN_PAGE = 10                                     # smallest truncation_limit a timed-out page is cut down to
+# Hosts per detection page. Every page costs about as much server time as the first (us02: ~70 s each, however
+# small), so pages stay large and are cut down only when one times out.
+PAGE = 500
+
+
+class VMApiError(RuntimeError):
+    """A VM API call failed for good (raised instead of exiting when the caller can carry on without it)."""
+
+
+class _Timeout(Exception):
+    pass
+
+
+def _timed_out(e):
+    return isinstance(e, (TimeoutError, socket.timeout)) or isinstance(getattr(e, "reason", None), (TimeoutError, socket.timeout))
+
+
+def _fail(msg, fatal):
+    if fatal:
+        sys.exit(msg)
+    raise VMApiError(msg)
+
+
+def _open(req, timeout, what, retries=4, retry_timeouts=True, fatal=True):
+    """urlopen with backoff on 409 (VM API concurrency limit) / 429 / 5xx.
+    retry_timeouts=False: a timeout raises _Timeout at once, so the caller can ask for less instead of the same again.
+    fatal=False: a final failure raises VMApiError instead of exiting."""
     for attempt in range(retries + 1):
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -100,27 +129,53 @@ def _open(req, timeout, what, retries=4):
                 log(f"  {what}: HTTP {e.code}, retrying in {wait}s")
                 time.sleep(wait)
                 continue
-            sys.exit(f"{what}: HTTP {e.code}\n{body}")
+            _fail(f"{what}: HTTP {e.code}\n{body}", fatal)
         except RETRYABLE as e:
+            if _timed_out(e) and not retry_timeouts:
+                raise _Timeout() from None
             why = getattr(e, "reason", None) or type(e).__name__
             if attempt < retries:
                 log(f"  {what}: {why}, retrying"); time.sleep(15); continue
-            sys.exit(f"{what}: {why}")
+            _fail(f"{what}: {why}", fatal)
 
-def vm_detections(api, auth, params, what, save_dir=None):
-    """Call the VM host detection API, following WARNING/URL pagination."""
+
+def _with_limit(url, n):
+    """The same request URL with truncation_limit=n."""
+    u = urllib.parse.urlsplit(url)
+    q = [(k, v) for k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True) if k != "truncation_limit"]
+    return urllib.parse.urlunsplit(u._replace(query=urllib.parse.urlencode(q + [("truncation_limit", str(n))])))
+
+
+def vm_detections(api, auth, params, what, save_dir=None, fatal=True):
+    """Call the VM host detection API, following WARNING/URL pagination.
+    A page that times out is asked for again with half the truncation_limit (down to MIN_PAGE), not repeated as is.
+    fatal=False: a page that still fails raises VMApiError (the caller decides) instead of exiting."""
     # v4.0: v2.0 is end-of-service (EOL ~2027-06); v4.0 output verified identical on us02 2026-11-25
     url = api.rstrip("/") + "/api/4.0/fo/asset/host/vm/detection/"
-    nxt, pages = url + "?" + urllib.parse.urlencode(params), []
+    nxt, pages, timeouts = url + "?" + urllib.parse.urlencode(params), [], 0
     while nxt:
         t0 = time.time()
         req = urllib.request.Request(nxt, headers={"Authorization": f"Basic {auth}",
                                                    "X-Requested-With": UA, "User-Agent": UA})
-        body = _open(req, 1800, what)
+        try:
+            body = _open(req, API_TIMEOUT, what, retry_timeouts=False, fatal=fatal)
+        except _Timeout:
+            lim = int(dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(nxt).query)).get("truncation_limit") or 0)
+            if lim > MIN_PAGE:
+                lim = max(MIN_PAGE, lim // 2)
+                log(f"  {what}: no answer in {API_TIMEOUT}s, asking for {lim} hosts per page")
+                nxt = _with_limit(nxt, lim)
+                continue
+            timeouts += 1
+            if timeouts <= 2:
+                log(f"  {what}: no answer in {API_TIMEOUT}s, retrying (set QUALYS_API_TIMEOUT for longer)")
+                continue
+            _fail(f"{what}: no answer in {API_TIMEOUT}s after 3 tries - set QUALYS_API_TIMEOUT higher, or narrow "
+                  f"the run with --tags / --ids / --ips", fatal)
         root = ET.fromstring(body)
         code = root.findtext(".//RESPONSE/CODE")
         if code:  # SIMPLE_RETURN error envelope
-            sys.exit(f"{what}: API error {code}: {root.findtext('.//RESPONSE/TEXT')}")
+            _fail(f"{what}: API error {code}: {root.findtext('.//RESPONSE/TEXT')}", fatal)
         pages.append(body)
         log(f"  {what} page {len(pages)}: {len(root.findall('.//HOST'))} hosts, "
             f"{len(body):,} bytes, {time.time() - t0:.0f}s")
@@ -152,7 +207,7 @@ def fetch_details(api, auth, ids, qids, batch=100, save_dir=None):
         pages += vm_detections(api, auth, {
             "action": "list", "ids": ",".join(chunk), "qids": qids,
             "show_results": "1", "show_igs": "1", "show_asset_id": "1",
-            "status": "New,Active,Re-Opened", "truncation_limit": "0",
+            "status": "New,Active,Re-Opened", "truncation_limit": str(PAGE),
             "output_format": "XML"},
             f"details {i // batch + 1}/{-(-len(ids) // batch)}", save_dir)
     return pages
@@ -523,7 +578,7 @@ def main():
             pages = vm_detections(api, auth, {
                 "action": "list", "qids": qids, "show_results": "1", "show_igs": "1",
                 "show_asset_id": "1", "status": "New,Active,Re-Opened",
-                "truncation_limit": "500", "output_format": "XML"}, "detections", a.save_xml)
+                "truncation_limit": str(PAGE), "output_format": "XML"}, "detections", a.save_xml)
     rows = parse(pages)
     if a.no_sdk:
         rows = [r for r in rows if r["qid"] != QID_SDK]

@@ -6,11 +6,11 @@ from __future__ import annotations
 
 import json
 import re
-import urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from qualys import Qualys, QualysError
+import vmscope
 
 HERE = Path(__file__).resolve().parent
 
@@ -184,39 +184,32 @@ def collect_vulns(q: Qualys, progress, host_ids: list, severities: str = "3-5", 
             "truncation_limit": "100", "output_format": "XML"}
     if qids:
         base["qids"] = ",".join(map(str, qids))
+    base.update(vmscope.vm_filters(days=False))  # tags only: vulns are not windowed by the export
     hosts, dets, page, failed = {}, [], 0, []
     for i in range(0, len(host_ids), 500):
         params = dict(base, ids=",".join(map(str, host_ids[i:i + 500])))
-        while True:
-            page += 1
-            try:  # one failed batch is recorded; the other batches are still read
-                root = ET.fromstring(q.api_call(DETECTION, params))
-                if root.tag == "SIMPLE_RETURN":
-                    raise QualysError(f"VM detection API: {root.findtext('RESPONSE/TEXT')}")
-            except (QualysError, ET.ParseError) as e:
-                failed.append(f"hosts {i + 1}-{min(i + 500, len(host_ids))}: {e}")
-                break
-            for h in root.iter("HOST"):
-                hid = int(_txt(h, "ID") or 0)
-                hosts[hid] = {"hostId": hid,
-                              "assetId": int(_txt(h, "ASSET_ID")) if (_txt(h, "ASSET_ID") or "").isdigit() else None}
-                for d in h.iter("DETECTION"):
-                    qid = int(_txt(d, "QID") or 0)
-                    qds = d.find("QDS")
-                    k = ai.get(qid) or {}
-                    dets.append({
-                        "hostId": hid, "qid": qid, "severity": int(_txt(d, "SEVERITY") or 0),
-                        "qds": int(qds.text) if qds is not None and qds.text else None,
-                        "qdsSeverity": qds.get("severity") if qds is not None else None,
-                        "status": _txt(d, "STATUS"), "firstFound": _txt(d, "FIRST_FOUND_DATETIME"),
-                        "lastFound": _txt(d, "LAST_FOUND_DATETIME"), "timesFound": int(_txt(d, "TIMES_FOUND") or 0),
-                        "port": _txt(d, "PORT"), "protocol": _txt(d, "PROTOCOL"), "source": _txt(d, "SOURCE"),
-                        "aiProduct": k.get("product"), "aiTier": k.get("tier"),
-                    })
-            progress(f"{len(dets)} confirmed sev {severities} vulns on {len(hosts)} AI hosts (page {page})")
-            w = root.find(".//WARNING/URL")
-            if w is None or not w.text:
-                break
-            params = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(w.text.strip()).query).items()}
+        try:  # one failed batch is recorded; the other batches are still read
+            for root in vmscope.vm_pages(q, params, progress):
+                page += 1
+                for h in root.iter("HOST"):
+                    hid = int(_txt(h, "ID") or 0)
+                    hosts[hid] = {"hostId": hid,
+                                  "assetId": int(_txt(h, "ASSET_ID")) if (_txt(h, "ASSET_ID") or "").isdigit() else None}
+                    for d in h.iter("DETECTION"):
+                        qid = int(_txt(d, "QID") or 0)
+                        qds = d.find("QDS")
+                        k = ai.get(qid) or {}
+                        dets.append({
+                            "hostId": hid, "qid": qid, "severity": int(_txt(d, "SEVERITY") or 0),
+                            "qds": int(qds.text) if qds is not None and qds.text else None,
+                            "qdsSeverity": qds.get("severity") if qds is not None else None,
+                            "status": _txt(d, "STATUS"), "firstFound": _txt(d, "FIRST_FOUND_DATETIME"),
+                            "lastFound": _txt(d, "LAST_FOUND_DATETIME"), "timesFound": int(_txt(d, "TIMES_FOUND") or 0),
+                            "port": _txt(d, "PORT"), "protocol": _txt(d, "PROTOCOL"), "source": _txt(d, "SOURCE"),
+                            "aiProduct": k.get("product"), "aiTier": k.get("tier"),
+                        })
+                progress(f"{len(dets)} confirmed sev {severities} vulns on {len(hosts)} AI hosts (page {page})")
+        except (QualysError, ET.ParseError) as e:
+            failed.append(f"hosts {i + 1}-{min(i + 500, len(host_ids))}: {e}")
     return {"hosts": list(hosts.values()), "detections": dets, "hostsRequested": len(host_ids),
             "aiProductVulns": sum(1 for d in dets if d["aiProduct"]), "failed": failed}

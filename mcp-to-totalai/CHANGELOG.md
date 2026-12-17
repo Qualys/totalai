@@ -14,6 +14,26 @@ To upgrade, replace the whole folder but keep your `.env` and `out/`.
 
 ---
 
+## 1.2.0 (2026-12-17)
+
+Large subscriptions: bounded pages, timeouts that recover, a `--tags` filter. No change to the CSV format; existing
+CSVs keep working.
+
+- **`plan --tags "Tag A,Tag B"`**: only hosts with any of these Qualys asset tags. It applies to every VMDR call and
+  combines with `--ids` / `--ips`. Use it to split a large subscription into smaller runs.
+- **Paging is always on.** `--ids`, `--ips` and the evidence step asked for all hosts in one response
+  (`truncation_limit=0`), with no upper bound. Every detection call now has one: 300 hosts in the evidence step (the
+  batch size, so still one call per batch) and 500 elsewhere. Pages are not made smaller than that up front, because
+  every page costs about as much Qualys time as the first; a page that times out is cut in half instead.
+- **Timeouts recover instead of hanging.** A VMDR request may take up to 900 s (was 1800 s; `QUALYS_API_TIMEOUT` sets
+  it). A page that times out is asked for again with half as many hosts, instead of the same request up to 5 times
+  (which could block one page for 2.5 hours).
+- **A failed evidence batch no longer ends the run.** The other batches are read, the CSV is written, and `plan` ends
+  with a WARNING listing the failed batches and exit code 1.
+- `--days` stays a client-side filter on purpose: QID 48288 handshakes older than the window still supply the MCP path.
+
+---
+
 ## 1.1.0 (2026-12-15)
 
 Environment variables, and bug fixes. No change to commands or the CSV format; existing CSVs keep working.

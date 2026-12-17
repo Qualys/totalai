@@ -54,7 +54,7 @@ import mcp_scan_prep as prep                      # noqa: E402  VM detection pag
 import mcp_evidence as mev                        # noqa: E402  processes/containers/ports/CSAM/appliances
 from server import totalai                        # noqa: E402  TotalAI asset create + scan launch
 
-__version__ = "1.1.0"                             # semver; every change gets a CHANGELOG.md entry
+__version__ = "1.2.0"                             # semver; every change gets a CHANGELOG.md entry
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 AI_QIDS_FILES = (os.path.join(_HERE, "ai_ig_qids.json"),                       # shipped with the script
@@ -147,19 +147,38 @@ def mint_jwt(gateway, user, pw):
     return prep._open(req, 60, "gateway auth").decode().strip()
 
 
-def detections(api, auth, qids, what, save_dir=None, ids=None, ips=None):
-    """VM host detection API with RESULTS + cloud metadata. ids are sent in batches of 300."""
+FAILED = []                                       # host batches whose evidence could not be read (plan is incomplete)
+
+
+def vm_scope(a):
+    """VM detection API filters from the command line: --tags (asset tags by name, any of them)."""
+    tags = ",".join(t.strip() for t in (getattr(a, "tags", None) or "").split(",") if t.strip())
+    return {"use_tags": "1", "tag_set_by": "name", "tag_include_selector": "any", "tag_set_include": tags} if tags else {}
+
+
+def detections(api, auth, qids, what, save_dir=None, ids=None, ips=None, scope=None, fatal=True):
+    """VM host detection API with RESULTS + cloud metadata. ids are sent in batches of 300, one page each (the page
+    limit equals the batch, so it is bounded but costs no extra call); otherwise prep.PAGE hosts per page.
+    fatal=False: a batch that fails is logged and added to FAILED, and the other batches are still read."""
     base = {"action": "list", "qids": qids, "show_results": "1", "show_igs": "1", "show_asset_id": "1",
-            "host_metadata": "all", "status": "New,Active,Re-Opened", "output_format": "XML"}
+            "host_metadata": "all", "status": "New,Active,Re-Opened", "output_format": "XML",
+            "truncation_limit": str(prep.PAGE), **(scope or {})}
+    def read(params, label, hosts):
+        try:
+            return prep.vm_detections(api, auth, params, label, save_dir, fatal=fatal)
+        except prep.VMApiError as e:
+            FAILED.append(f"{label} ({hosts}): {e}")
+            err(f"  {label} FAILED, skipped - its hosts have no evidence in this plan: {e}")
+            return []
     if ips:
-        return prep.vm_detections(api, auth, dict(base, ips=ips, truncation_limit="0"), what, save_dir)
+        return read(dict(base, ips=ips), what, f"IPs {ips}")
     if ids:
-        pages = []
+        pages, n = [], -(-len(ids) // 300)
         for k in range(0, len(ids), 300):
-            pages += prep.vm_detections(api, auth, dict(base, ids=",".join(ids[k:k + 300]), truncation_limit="0"),
-                                        f"{what} {k // 300 + 1}", save_dir)
+            pages += read(dict(base, ids=",".join(ids[k:k + 300]), truncation_limit="300"), f"{what} {k // 300 + 1}/{n}",
+                          f"hosts {k + 1}-{min(k + 300, len(ids))}")
         return pages
-    return prep.vm_detections(api, auth, dict(base, truncation_limit="500"), what, save_dir)
+    return prep.vm_detections(api, auth, base, what, save_dir)
 
 
 def ai_qids():
@@ -409,20 +428,23 @@ def fetch(a, api, auth):
         return pages, pages                       # parsers pick the QIDs they need
     ids = [i.strip() for i in a.ids.split(",") if i.strip()] if a.ids else None
     scope = f"IPs {a.ips}" if a.ips else (f"{len(ids)} host id(s)" if ids else "whole subscription")
+    vs = vm_scope(a)
+    if vs:
+        scope += f", tags {vs['tag_set_include']}"
     log(f"[1/6] QID {prep.QID_SERVER} detections + host metadata on {api} ({scope})")
-    det = detections(api, auth, str(prep.QID_SERVER), "48288", a.save_xml, ids=ids, ips=a.ips)
+    det = detections(api, auth, str(prep.QID_SERVER), "48288", a.save_xml, ids=ids, ips=a.ips, scope=vs)
     if a.ips or ids:
         scope_ids = ids
     else:
         log("[2/6] hosts with any AI/MCP IG QID")
         scope_ids = sorted(host_ids(det) | host_ids(prep.vm_detections(api, auth, {
             "action": "list", "qids": ",".join(ai_qids()), "show_results": "0", "show_igs": "1",
-            "status": "New,Active,Re-Opened", "truncation_limit": "1000", "output_format": "XML"},
+            "status": "New,Active,Re-Opened", "truncation_limit": "1000", "output_format": "XML", **vs},
             "ai-hosts", a.save_xml)), key=int)
         log(f"      {len(scope_ids)} host(s)")
     log("[2/6] processes, containers, listening ports and network-scan ports for those hosts")
     ev = detections(api, auth, mev.EVIDENCE_QIDS, "evidence", a.save_xml, ids=scope_ids,
-                    ips=a.ips if not scope_ids else None) if (scope_ids or a.ips) else []
+                    ips=a.ips if not scope_ids else None, scope=vs, fatal=False) if (scope_ids or a.ips) else []
     return det, ev
 
 
@@ -861,6 +883,9 @@ def build_parser():
     tgt.add_argument("--ids", help="only these VM host IDs, comma-separated (default: whole subscription)")
     tgt.add_argument("--ips", help="only these IPs/ranges, e.g. 10.0.1.5,10.0.2.0-10.0.2.50")
     tgt.add_argument("--from-xml", nargs="+", metavar="FILE", help=adv("troubleshooting: saved detection XML"))
+    sp.add_argument("--tags", metavar="TAG[,TAG]",
+                    help="only hosts with any of these Qualys asset tags (names, comma-separated); combines with "
+                         "--ids / --ips. Use it to split a large subscription into smaller runs")
     sp.add_argument("--min-confidence", choices=["confirmed", "likely", "potential"], default="likely",
                     help="lowest confidence to plan as create (default likely); lower ones are listed as skip")
     sc = sp.add_mutually_exclusive_group()
@@ -1045,6 +1070,13 @@ def cmd_plan(a, stem):
     log("NOTE auth: scans run WITHOUT MCP auth unless apply --auth-type is used - see the 'auth' column.")
     log(f"PLAN only, nothing was written to TotalAI: {len(todo)} to create + scan [{scanner_summary(todo)}], "
         f"{len(planned) - len(todo)} skip. Review {a.csv}, then: apply {a.csv}")
+    if FAILED:
+        err(f"WARNING: the plan is INCOMPLETE - {len(FAILED)} evidence batch(es) could not be read, so MCP servers on "
+            f"those hosts may be missing:")
+        for f in FAILED:
+            err(f"  {f}")
+        err("Re-run plan (a later run often succeeds), or split the run with --tags / --ids.")
+        sys.exit(1)
 
 
 def cmd_apply(a, stem):
