@@ -31,8 +31,12 @@ json = true
 # Add an "unclassified" section to ai-assets.json: processes, extensions and components seen on AI assets
 # that matched no AI pattern (names and counts only)
 json_unclassified = false
-# Only assets seen in the last N days (0 = all, like the Qualys console)
+# Only assets seen in the last N days (0 = all, like the Qualys console). VMDR detections older than that are not
+# fetched either, which keeps a large subscription's pages smaller
 window_days = 0
+# Only assets with any of these Qualys asset tags (names, comma-separated; empty = all). Scopes the AI assets and
+# every VMDR detection call (cloud, posture, TotalAI and container sources are not tag-scoped)
+tags =
 # List every software component on AI assets in the CSVs, not only AI ones
 all_components = false
 # Also keep the raw collected data as snapshot.json (to re-export later with --snapshot, no API calls)
