@@ -51,6 +51,8 @@ import argparse, base64, csv, html, http.client, json, os, re, socket, sys, time
 import urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 
+import mcp_evidence as mev                         # noqa: E402  shared process rules + redaction
+
 QID_SERVER, QID_SDK = 48288, 5004519
 PODS = {  # short name -> (VM API, gateway)
     "us01": ("https://qualysapi.qualys.com", "https://gateway.qg1.apps.qualys.com"),
@@ -245,40 +247,83 @@ def classify_probe(r, ip, port, ssl):
     scheme = "https" if ssl or str(port) == "443" else "http"
     url = f"{scheme}://{host}{path}"
     first_resp = next((l.strip() for l in resp.splitlines() if l.strip()), "")[:160]
-    # SSE transport: endpoint event, or a bare data line pointing at /messages
-    sse = re.search(r"^event:\s*endpoint\s*$", resp, re.M) or \
-        re.search(r"^data:\s*(\S*/messages\S*)", resp, re.M)
-    if sse:
-        ep = re.search(r"^data:\s*(\S+)", resp, re.M)
-        return dict(verdict="definitive", transport="sse", url=url,
-                    evidence=f"SSE endpoint -> {ep.group(1) if ep else '?'}")
-    # Streamable HTTP: JSON-RPC result to our initialize
-    if re.search(r'"jsonrpc"\s*:', resp) and re.search(r'"result"\s*:', resp) and \
-            re.search(r'"(serverInfo|capabilities|protocolVersion)"', resp):
-        name = re.search(r'"serverInfo"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)"', resp)
+    # The reply: response headers (only when Qualys printed the status line) and the body
+    st = re.search(r"^HTTP/\d(?:\.\d)? \d{3}", resp, re.M)
+    if st:
+        reply = resp[st.start():]
+        he = re.search(r"\n[ \t\r]*\n", reply)
+        hdrs, body = (reply[:he.start()], reply[he.end():]) if he else (reply, "")
+    else:
+        hdrs, body = "", resp
+    # our own request reflected back in the BODY (JSON echo servers, PHP var_dump / IIS ALL_HTTP pages, error pages
+    # that print the requested path). An echo can contain any marker we sent (VULN-410162, VULN-474491).
+    if re.search(r'"mcp-protocol-version"\s*:|qualys-scan|HTTP_MCP_PROTOCOL_VERSION|'
+                 r'^[ \t]*MCP-Protocol-Version:[ \t]*\S+[ \t]*\r?$', body, re.I | re.M):
+        return dict(verdict="false_positive_echo", url=url, evidence="echoed our request headers")
+    if path not in ("", "/") and re.search(r"Cannot (GET|POST) " + re.escape(path) + r"|" +
+                                           r"(not found|404)[^\n]{0,80}" + re.escape(path), body, re.I) and \
+            not re.search(r'"jsonrpc"|^event:', body, re.M):
+        return dict(verdict="false_positive_echo", url=url, evidence=f"error page that repeats the path {path}")
+    # SSE transport (2024-11-05): the spec's endpoint event. A bare data line without it is not something an MCP
+    # client accepts (the SDK clients wait for 'event: endpoint'), so it is only likely.
+    ep = re.search(r"^data:[ \t]*(\S+)", resp, re.M)
+    if re.search(r"^event:[ \t]*endpoint[ \t]*\r?$", resp, re.M) and ep:
+        return dict(verdict="definitive", transport="sse", url=url, evidence=f"SSE endpoint event -> {ep.group(1)}")
+    if ep and re.search(r"/messages?\b", ep.group(1)):
+        return dict(verdict="likely_network", transport="sse", url=url,
+                    evidence=f"SSE data line {ep.group(1)} without the 'endpoint' event - non-standard MCP or a "
+                             f"look-alike; verify before scanning")
+    # Streamable HTTP: initialize result (protocolVersion is a date) or a 2026 server/discover result
+    if re.search(r'"jsonrpc"\s*:', resp) and re.search(r'"result"\s*:', resp) and (
+            re.search(r'"protocolVersion"\s*:\s*"\d{4}-\d{2}-\d{2}"', resp) or
+            re.search(r'"supportedVersions"\s*:\s*\[\s*"\d{4}-\d{2}-\d{2}"', resp)):
+        name = re.search(r'"serverInfo"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)"', resp) or \
+            re.search(r'"io\.modelcontextprotocol/serverInfo"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)"', resp)
         return dict(verdict="definitive", transport="streamable-http", url=url,
                     server=name.group(1) if name else "",
-                    evidence="JSON-RPC initialize result" + (f" ({name.group(1)})" if name else ""))
-    # only MCP servers hand out an Mcp-Session-Id header
-    sid = re.search(r"^Mcp-Session-Id:\s*(\S+)", resp, re.M | re.I)
-    if sid:
+                    evidence="MCP initialize result" + (f" ({name.group(1)})" if name else ""))
+    # MCP SDK / spec error literals: only MCP servers produce these
+    lit = re.search(r"Not Acceptable: Client must accept (both application/json and )?text/event-stream|"
+                    r"Unsupported Media Type: Content-Type must be application/json|"
+                    r"No valid session ID provided|Bad Request: (Missing|No valid) session ID|"
+                    r'"code"\s*:\s*-320(20|22)\b|Unsupported protocol version[^"\n]{0,80}\d{4}-\d{2}-\d{2}|'
+                    r"MCP-Protocol-Version[^\"\n]{0,60}supported", resp, re.I)
+    if lit:
         return dict(verdict="definitive", transport="streamable-http", url=url,
-                    evidence=f"Mcp-Session-Id header returned ({sid.group(1)[:24]})")
-    # our own request reflected back (JSON echo servers, PHP var_dump pages, ...)
-    if re.search(r'"mcp-protocol-version"\s*:|qualys-scan', resp, re.I):
-        return dict(verdict="false_positive_echo", url=url, evidence="echoed our request headers")
-    # MCP authorization spec: 401 + WWW-Authenticate pointing at protected-resource metadata
+                    evidence=f"MCP SDK / spec error: {lit.group(0)[:90]}")
+    # only MCP servers hand out an Mcp-Session-Id header (a response header, not text in a body). The value is a
+    # session credential: it is not copied into the evidence.
+    if re.search(r"^Mcp-Session-Id:[ \t]*\S", hdrs, re.M | re.I):
+        return dict(verdict="definitive", transport="streamable-http", url=url,
+                    evidence="Mcp-Session-Id header returned")
+    # MCP authorization: a 401 alone, or a generic Bearer challenge, is any protected API (QID 48288 D14 FPs).
+    # It counts only when the challenge, its metadata URL, the realm or the error text names MCP - a plain Bearer
+    # challenge never counts because of the path we probed (48288 always probes /mcp and /sse).
     status = (re.search(r"^HTTP/[\d.]+ (\d{3})", resp, re.M) or [None, ""])[1]
-    if status in ("401", "403") and re.search(
-            r"resource_metadata|oauth-protected-resource|WWW-Authenticate:\s*Bearer", resp, re.I):
+    if status in ("401", "403"):
         meta = (re.search(r'resource_metadata="?([^",\s]+)', resp, re.I) or [None, ""])[1]
-        return dict(verdict="auth_required", transport="streamable-http", url=url,
-                    evidence=f"HTTP {status} with OAuth challenge" + (f" (metadata {meta})" if meta else ""))
-    # JSON-RPC error: an MCP-style endpoint that rejected our probe (often "no valid session ID")
+        realm = (re.search(r'realm="([^"]*)"', resp, re.I) or [None, ""])[1]
+        # RFC 9728 metadata is (in practice) an MCP-auth feature, so on an /mcp or /sse probe it counts even when the
+        # metadata URL does not name MCP; a plain Bearer realm there does not.
+        named = re.search(r"mcp", meta + " " + realm, re.I) or re.search(
+            r"MCP (client|server)|clear authentication tokens in your MCP client", body, re.I) or \
+            (meta and re.search(r"(^|/)(mcp|sse)(/|$)", path, re.I))
+        if named:
+            return dict(verdict="auth_required", transport="streamable-http", url=url,
+                        evidence=f"HTTP {status} auth challenge naming MCP" +
+                                 (f" (metadata {meta})" if meta else f" (realm {realm})" if realm else ""))
+        if meta or re.search(r"WWW-Authenticate:[ \t]*Bearer", resp, re.I):
+            return dict(verdict="weak", url=url, evidence=f"HTTP {status} OAuth/Bearer challenge that does not name "
+                                                          f"MCP - any protected API looks like this")
+    # JSON-RPC error: MCP-ish only when it talks about sessions / MCP (or is the stateless SDK's GET reply);
+    # a bare -32601/-32600/-32700 is any JSON-RPC server (Ethereum nodes, generic RPC)
     if re.search(r'"jsonrpc"\s*:\s*"2\.0"', resp) and re.search(r'"error"\s*:\s*\{', resp):
         msg = (re.search(r'"message"\s*:\s*"([^"]{0,120})', resp) or [None, ""])[1]
-        return dict(verdict="likely_network", transport="streamable-http", url=url,
-                    evidence=f"JSON-RPC error reply: {msg}" if msg else "JSON-RPC error reply")
+        if re.search(r"session|mcp|initiali[sz]|^Method not allowed\.?$", msg, re.I):
+            return dict(verdict="likely_network", transport="streamable-http", url=url,
+                        evidence=f"JSON-RPC error reply: {msg}")
+        return dict(verdict="weak", url=url, evidence=f"generic JSON-RPC error ({msg or 'no message'}) - not "
+                                                      f"MCP-specific")
     # JSON that describes itself as MCP (manifest / discovery doc) without a handshake
     if not re.search(r"<!DOCTYPE|<html", resp, re.I) and (
             re.search(r'"mcp"\s*:\s*true|"mcp_endpoints"\s*:', resp, re.I) or
@@ -294,16 +339,18 @@ def classify_probe(r, ip, port, ssl):
         ("JSON-RPC error" if re.search(r'"jsonrpc"', resp) else "non-MCP reply")
     return dict(verdict="weak", url=url, evidence=f"{kind}: {first_resp}")
 
-PROC_NOISE = re.compile(r"\s+[A-Za-z_][A-Za-z0-9_]*=\S*")  # trailing ENV=VALUE pairs
-
 def classify_agent(r, ip):
     """Agent process list -> one result per distinct listening port (or one stdio row)."""
     by_port, stdio = {}, []
     for line in r.splitlines():
         if not line.strip() or line.strip() == "MCP Server detected":
             continue
-        cmd = PROC_NOISE.sub("", line)
-        cmd = re.sub(r"^\S+\s+\d+\s+[\d.]+\s+[\d.]+\s+\d+\s+\d+\s+\S+\s+\S+\s+\S+\s+[\d:]+\s+", "", cmd)
+        cmd = mev.command_of(line)              # ps columns + env removed; redacted below, before any output
+        # Qualys flagged this line. Drop it only when it is positively not a server (GitLab Runner, log tee, an
+        # mcp-named file - CRM-164822) or when 'mcp' was only in the environment (CRM-165108).
+        if mev.NOT_SERVER.search(cmd) or not re.search(r"mcp|modelcontextprotocol|--transport|--outputTransport",
+                                                       mev.MCP_FILE_ONLY.sub(" ", cmd), re.I):
+            continue
         name = re.search(r"(@modelcontextprotocol/[\w.-]+|\bmcp[-_][\w.-]+|\b[\w-]*mcp[\w-]*:app|\b[\w-]+[-_]mcp\b[\w-]*)", cmd, re.I)
         name = name.group(1) if name else ""
         port = re.search(r"--port[ =](\d+)", cmd)
@@ -332,8 +379,8 @@ def classify_agent(r, ip):
         out.append(dict(
             verdict="local_only" if local else "likely_agent", port=p, transport=e["transport"],
             url=f"http://{ip}:{p}{e['path']}", server=server,
-            evidence=(f"bind {e['bind']} " if e["bind"] else "") +
-                     (f"baseUrl {e['base']} " if e["base"] else "") + "| " + e["cmd"]))
+            evidence=mev.redact((f"bind {e['bind']} " if e["bind"] else "") +
+                                (f"baseUrl {e['base']} " if e["base"] else "") + "| " + e["cmd"])))
     if not out:
         out.append(dict(verdict="agent_no_port", port="", transport="stdio", url="",
                         server=", ".join(sorted(set(stdio))),
@@ -387,6 +434,7 @@ def parse(pages):
     proven = {(r["host_id"], r["port"]) for r in rows if r["verdict"] == "definitive"}
     rows = [r for r in rows if not (r["qualys_label"] == "AGENT" and (r["host_id"], r["port"]) in proven)]
     for r in rows:
+        r["evidence"] = mev.redact(r.get("evidence") or "")   # session ids, tokens: never in the CSV / log
         r["action"] = ACTION[r["verdict"]]
         r["confidence"] = CONFIDENCE[r["verdict"]]
     rows.sort(key=lambda x: (ORDER.index(x["verdict"]), x["dns"] or x["ip"], int(x["port"] or 0)))
