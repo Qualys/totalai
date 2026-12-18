@@ -65,6 +65,7 @@ Comments after a value (`  # ...`) are ignored; quote a value that itself contai
 | `QUALYS_API_URL` | `QUALYS_API_BASE` | VM API URL, for a private platform (with `QUALYS_GATEWAY_URL`) |
 | `QUALYS_GATEWAY_URL` | `QUALYS_GATEWAY` | Gateway URL, for a private platform (with `QUALYS_API_URL`) |
 | `ENV_FILE` | | Another credentials file for `run.sh` |
+| `QUALYS_API_TIMEOUT` | | Seconds one VMDR API request may take (default 900) |
 | `MCP_BEARER_TOKEN`, `MCP_API_KEY`, `MCP_USERNAME`, `MCP_PASSWORD` | | Auth for the MCP servers, used only by `apply --auth-type` |
 
 ```bash
@@ -106,6 +107,7 @@ This writes `out/mcp-<date-time>.csv`, one row per MCP server, and prints a summ
 | Option | |
 |---|---|
 | `--ids 123,456` / `--ips 10.0.1.5,10.0.2.0-10.0.2.50` | Only these VM host IDs, or IPs / ranges. Default: everything your user can see |
+| `--tags "Tag A,Tag B"` | Only hosts with any of these Qualys asset tags (names). Combines with `--ids` / `--ips` |
 | `--min-confidence` | `confirmed`, `likely` (default) or `potential`. Rows below it are planned as `skip` |
 | `--appliance NAME` | Use this internal scanner appliance for every private MCP server |
 | `--scanner-tag TAG` | Use any internal appliance with this tag for every private MCP server |
@@ -226,8 +228,14 @@ Each `plan` writes a new CSV, so earlier runs are kept.
   so, and the appliance is matched by subnet or cloud account instead.
 - **`NO_HOST_ALIVE`** on an internal scan means that appliance cannot reach the host. Check routing and firewall /
   security groups, or choose another appliance or tag, set `action` to `rescan` and apply again.
-- **Run time.** On a large subscription `plan` can take several minutes. Try it on a few hosts first with
-  `--ips` / `--ids`.
+- **Run time.** Each VMDR detection call takes a minute or more on any subscription, because Qualys reads the
+  subscription before it answers, and longer on a large one. `plan` makes 3 such calls plus one per 300 hosts with AI
+  evidence. Try it on a few hosts first with `--ips` / `--ids`, and split a large subscription into runs with
+  `--tags` (for example one tag per business unit or cloud account).
+- **Timeouts.** One VMDR request may take up to 900 seconds (`QUALYS_API_TIMEOUT` to change it). A page that times
+  out is asked for again with half as many hosts (pages are otherwise up to 500 hosts, 300 in the evidence step).
+- **A failed evidence batch** no longer stops `plan`: the other batches are read, the CSV is written, and `plan`
+  ends with a WARNING that lists the failed batches and exit code 1. Run it again, or narrow it with `--tags`.
 - **Scheduled runs.** `./run.sh plan && ./run.sh apply -y` creates and scans only MCP servers that are new since the
   last run.
 - **Without the wrappers:** `python3 tool/mcp_detect_to_scan.py <command> --env-file .env ...` works the same way.
@@ -247,6 +255,8 @@ Each `plan` writes a new CSV, so earlier runs are kept.
 | `already has applied scans` | Run `plan` again; it writes a new CSV |
 | `Not a terminal` | Add `-y` when running `apply` from a script |
 | `No MCP servers with recent evidence` | Nothing found in the last 30 days for what your user can see |
+| `no answer in 900s` | Qualys took too long on one page. Set `QUALYS_API_TIMEOUT=1800`, or narrow the run with `--tags` / `--ids` |
+| `the plan is INCOMPLETE - N evidence batch(es) could not be read` | Run `plan` again (a later run often succeeds), or split it with `--tags` |
 
 For support, send the `_run.log` file (it starts with the tool version). It has no credentials, but it does contain host names and IP addresses.
 
@@ -268,5 +278,5 @@ For support, send the `_run.log` file (it starts with the tool version). It has 
 
 Yash Jhunjhunwala (Lead SME, Cloud Security)
 Project: mcp-to-totalai
-Last updated: December 2026
+Last updated: 17 December 2026
 

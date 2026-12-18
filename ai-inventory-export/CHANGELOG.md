@@ -3,6 +3,25 @@
 All notable changes to ai-inventory-export. Versions follow semver; `python3 ai_inventory_export.py --version` prints the
 current one.
 
+## 1.4.0 (2026-12-17)
+
+Large subscriptions: bounded pages, timeouts that recover, a `--tags` filter, server-side window.
+
+- **`--tags "Tag A,Tag B"`** (config `tags`): only assets with any of these Qualys asset tags. It scopes the CSAM AI
+  asset search and every VMDR detection call; cloud, posture, TotalAI and container sources are not tag-scoped. Use it
+  to split a large subscription into smaller runs.
+- **`--window DAYS` now also filters on the server**: VMDR detections not tested in the last DAYS days are not fetched
+  (`detection_last_tested_since_days`). The export drops them anyway, so the output is the same with smaller pages.
+  Vulnerabilities are not windowed, as before. A `snapshot.json` saved with a window holds only that window.
+- **Timeouts recover instead of hanging.** A VMDR request may take up to 900 s (was 1800 s; `QUALYS_API_TIMEOUT` sets
+  it). A detection page that times out is asked for again with half as many hosts instead of the same request again.
+  Page sizes are unchanged (1000 / 500 / 500 / 100): every page costs about as much Qualys time as the first, so smaller
+  pages up front would make every run slower.
+  Cut-off downloads are retried.
+- One paging loop for every detection source (it was four copies).
+- README: the config example had comments on the same line as values (`aibom = true   # ...`), which the config
+  reader takes as part of the value (`Not a boolean`). The comments are now on their own lines.
+
 ## 1.3.0 (2026-12-15)
 
 Environment variables, and fixes from a code review. No new AI signatures.
