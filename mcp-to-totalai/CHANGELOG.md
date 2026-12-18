@@ -14,6 +14,54 @@ To upgrade, replace the whole folder but keep your `.env` and `out/`.
 
 ---
 
+## 1.3.0 (2026-12-17)
+
+Stricter MCP detection rules and no secrets in the output. No change to commands or the CSV format; existing CSVs
+keep working. Re-run `plan` to apply the new rules.
+
+**QID 48288 results (network)**
+- An SSE `data: /messages...` line without the `event: endpoint` line is now `likely`, not `confirmed`. The MCP SDK
+  clients wait for the endpoint event and reject such a stream, so a TotalAI scan of it would fail. These rows are
+  planned as `skip` by default; set `action` to `create` if you know the server is real.
+- An initialize reply counts only when `protocolVersion` is a date (or a 2026 `server/discover` reply lists
+  `supportedVersions`). `capabilities` alone is no longer enough.
+- New `confirmed` signals: the MCP SDK replies "Not Acceptable: Client must accept ... text/event-stream",
+  "Unsupported Media Type: Content-Type must be application/json" and "No valid session ID provided", and the 2026
+  spec errors -32020 / -32022.
+- A 401 counts as an MCP server behind auth when the challenge, its metadata URL, the realm or the error text names
+  MCP, or when OAuth protected-resource metadata (RFC 9728) answers on an `/mcp` or `/sse` probe. A plain Bearer
+  challenge is any protected API (`weak`), whatever the path.
+- A JSON-RPC error counts only when it is about sessions / MCP (or is the SDK's "Method not allowed." reply). A bare
+  "method not found" is any JSON-RPC server.
+- Echo pages are recognised in the reply body, including IIS header dumps (`HTTP_MCP_PROTOCOL_VERSION`) and error
+  pages that repeat the requested path (`Cannot GET /mcp-server/mcp`).
+- `Mcp-Session-Id` counts only as a response header, not as text in a page.
+
+**Processes and containers (agent data)**
+- The MCP match looks at the command only. Environment variables after the command (`ps auxwwe`) no longer match:
+  an `mcp` inside a secret ARN or a feature flag is not a server. Ports may still come from the environment
+  (`MCP_PORT=`).
+- The process QIDs are read as the tables they are (Windows `CommandLine`; Linux / macOS `COMMAND` + `Arguments`),
+  so only the command is matched, not the user, package or path columns.
+- GitLab Runner and log/config file arguments that merely contain `mcp` (`tee vulnerable-mcp.log`, `--config mcp.json`)
+  are not MCP servers. A process line that Qualys flagged for QID 48288 is kept unless it is one of these, or `mcp`
+  was only in its environment.
+- `@scope/mcp` packages (`npx @playwright/mcp`) are recognised as MCP servers.
+- Fixed: `docker-entrypoint.sh node ...` was treated like a `docker` CLI command and skipped.
+- Fixed: Python modules such as `ecs_mcp_server:app` are matched (an underscore now counts as a separator).
+
+**Secrets**
+- Command lines, container commands and all evidence text are redacted before they reach the CSV or the run log:
+  values of `--api-key` / `--token` / `--password` style flags (quoted or not), `VAR=` variables and JSON keys with
+  such names, `user:pass@` in URLs, Bearer/Basic values and token-shaped strings become `<redacted>`. Ports and server
+  names are read before redaction, so `mcp-server-auth --port 8000` keeps its port.
+- MCP session ids (SSE `session_id=`, `Mcp-Session-Id`) are not copied into the evidence.
+
+**Tests**
+- `tests/test_detection_rules.py`: 40 cases, including slow-regex guards (`python3 -m unittest discover -s tests`).
+
+---
+
 ## 1.2.0 (2026-12-17)
 
 Large subscriptions: bounded pages, timeouts that recover, a `--tags` filter. No change to the CSV format; existing
