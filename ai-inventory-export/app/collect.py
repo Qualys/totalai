@@ -14,13 +14,13 @@ import re
 import threading
 import time
 import urllib.parse
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from ai_catalog import classify_package
 from qualys import Qualys, QualysError
 import exposure
 import totalai_cs
+import vmscope
 
 HERE = Path(__file__).resolve().parent
 AI_CATEGORY = "Artificial intelligence and Machine learning"
@@ -54,7 +54,7 @@ def _ms(v):
 
 # ── CSAM assets with AI software ────────────────────────────────────────────
 def collect_assets(q: Qualys, progress) -> dict:
-    flt = {"filters": [{"field": "software.category1", "operator": "EQUALS", "value": AI_CATEGORY}]}
+    flt = {"filters": [{"field": "software.category1", "operator": "EQUALS", "value": AI_CATEGORY}] + vmscope.csam_filters()}
     out, last = [], None
     while True:
         path = f"/rest/2.0/search/am/asset?pageSize=100&includeFields={ASSET_FIELDS}"
@@ -230,16 +230,11 @@ def collect_detections(q: Qualys, progress) -> dict:
     qids = [str(x["qid"]) for x in ai_qids()]
     params = {"action": "list", "qids": ",".join(qids), "show_results": "1", "show_igs": "1",
               "show_asset_id": "1", "status": "New,Active,Re-Opened", "truncation_limit": "1000",
-              "output_format": "XML"}
-    hosts, dets, page = {}, [], 0
-    while True:
-        page += 1
-        xml = q.api_call("/api/4.0/fo/asset/host/vm/detection/", params)
-        nxt = _parse_detections(xml, hosts, dets)
+              "output_format": "XML", **vmscope.vm_filters()}
+    hosts, dets = {}, []
+    for page, root in enumerate(vmscope.vm_pages(q, params, progress), 1):
+        _parse_detections(root, hosts, dets)
         progress(f"{len(hosts)} hosts, {len(dets)} AI QID detections (page {page})")
-        if not nxt:
-            break
-        params = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(nxt).query).items()}
     return {"hosts": list(hosts.values()), "detections": dets}
 
 
@@ -248,8 +243,8 @@ def _txt(el, tag):
     return x.text.strip() if x is not None and x.text else None
 
 
-def _parse_detections(xml: str, hosts: dict, dets: list) -> str | None:
-    root = ET.fromstring(xml)
+def _parse_detections(root, hosts: dict, dets: list) -> None:
+    """One parsed detection page (vmscope.vm_pages) -> hosts, dets."""
     err = root.find("RESPONSE/TEXT") if root.tag == "SIMPLE_RETURN" else root.find(".//SIMPLE_RETURN/RESPONSE/TEXT")
     if err is not None and root.find(".//HOST_LIST") is None and "no host" not in (err.text or "").lower():
         raise QualysError(f"VM detection API: {err.text}")
@@ -266,8 +261,6 @@ def _parse_detections(xml: str, hosts: dict, dets: list) -> str | None:
             dets.append({"hostId": hosts[hid]["hostId"], "qid": int(_txt(d, "QID")), "status": _txt(d, "STATUS"),
                          "firstFound": _txt(d, "FIRST_FOUND_DATETIME"), "lastFound": _txt(d, "LAST_FOUND_DATETIME"),
                          "port": _txt(d, "PORT"), "results": res[:limit], "truncated": len(res) > limit})
-    w = root.find(".//WARNING/URL")
-    return w.text.strip() if w is not None and w.text else None
 
 
 # ── Running AI processes and containers (process / container IG QIDs) ─────────
@@ -275,18 +268,14 @@ def collect_processes(q: Qualys, progress, host_ids: list | None) -> dict:
     """host_ids: VM host IDs to read (the AI assets), or None for every host in the subscription."""
     import processes as P
     base = {"action": "list", "qids": ",".join(map(str, P.ALL_QIDS)), "show_results": "1", "show_igs": "1",
-            "show_asset_id": "1", "status": "New,Active,Re-Opened", "truncation_limit": "500", "output_format": "XML"}
+            "show_asset_id": "1", "status": "New,Active,Re-Opened", "truncation_limit": "500", "output_format": "XML",
+            **vmscope.vm_filters()}
     batches = [None] if host_ids is None else [host_ids[i:i + 500] for i in range(0, len(host_ids), 500)]
     hosts, found, read = {}, [], 0
     unc: dict = {}  # name -> {hostIds, instances}: processes / containers no AI pattern matched
     for batch in batches:
         params = dict(base, **({"ids": ",".join(map(str, batch))} if batch else {}))
-        while True:
-            xml = q.api_call("/api/4.0/fo/asset/host/vm/detection/", params)
-            root = ET.fromstring(xml)
-            err = root.find("RESPONSE/TEXT") if root.tag == "SIMPLE_RETURN" else None
-            if err is not None:
-                raise QualysError(f"VM detection API: {err.text}")
+        for root in vmscope.vm_pages(q, params, progress):
             for h in root.iter("HOST"):
                 read += 1
                 hid = int(_txt(h, "ID") or 0)
@@ -307,10 +296,6 @@ def collect_processes(q: Qualys, progress, host_ids: list | None) -> dict:
                                   "assetId": int(_txt(h, "ASSET_ID")) if (_txt(h, "ASSET_ID") or "").isdigit() else None,
                                   "address": _txt(h, "IP"), "dns": _txt(h, "DNS"), "os": _txt(h, "OS")}
             progress(f"{read} hosts read, {len(found)} AI processes / containers on {len(hosts)} hosts")
-            w = root.find(".//WARNING/URL")
-            if w is None or not w.text:
-                break
-            params = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(w.text.strip()).query).items()}
     return {"hosts": list(hosts.values()), "processes": found, "scope": "all" if host_ids is None else "ai-assets",
             "hostsRead": read, "unclassified": _unc_list(unc)}
 
@@ -325,15 +310,11 @@ def collect_extensions(q: Qualys, progress) -> dict:
     import extensions as X
     import hostinfo as H
     params = {"action": "list", "qids": ",".join(map(str, X.QIDS + tuple(H.HEADLESS))), "show_results": "1", "show_igs": "1",
-              "show_asset_id": "1", "status": "New,Active,Re-Opened", "truncation_limit": "500", "output_format": "XML"}
+              "show_asset_id": "1", "status": "New,Active,Re-Opened", "truncation_limit": "500", "output_format": "XML",
+              **vmscope.vm_filters()}
     hosts, found, headless, read = {}, [], [], 0
     unc: dict = {}  # (app, name) -> {hostIds, instances}: extensions no AI pattern matched
-    while True:
-        xml = q.api_call("/api/4.0/fo/asset/host/vm/detection/", params)
-        root = ET.fromstring(xml)
-        err = root.find("RESPONSE/TEXT") if root.tag == "SIMPLE_RETURN" else None
-        if err is not None:
-            raise QualysError(f"VM detection API: {err.text}")
+    for root in vmscope.vm_pages(q, params, progress):
         for h in root.iter("HOST"):
             read += 1
             hid = int(_txt(h, "ID") or 0)
@@ -360,10 +341,6 @@ def collect_extensions(q: Qualys, progress) -> dict:
                               "assetId": int(_txt(h, "ASSET_ID")) if (_txt(h, "ASSET_ID") or "").isdigit() else None,
                               "address": _txt(h, "IP"), "dns": _txt(h, "DNS"), "os": _txt(h, "OS")}
         progress(f"{read} hosts read, {len(found)} AI extensions on {len(hosts)} hosts")
-        w = root.find(".//WARNING/URL")
-        if w is None or not w.text:
-            break
-        params = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(w.text.strip()).query).items()}
     return {"hosts": list(hosts.values()), "extensions": found, "headless": headless, "hostsRead": read,
             "unclassified": _unc_list(unc)}
 
@@ -513,10 +490,13 @@ COLLECTORS = {"assets": collect_assets, "components": collect_components,
 
 
 def collect(q: Qualys, platform: str, progress=lambda src, msg: None, only=SOURCES,
-            process_scope: str = "ai-assets") -> dict:
-    """Run every source; never raises for a single source failing."""
+            process_scope: str = "ai-assets", tags: list | None = None, days: int = 0) -> dict:
+    """Run every source; never raises for a single source failing.
+    tags: only assets with any of these Qualys tags (CSAM AI assets + every VM detection call; cloud, posture, TotalAI
+    and container sources are not tag-scoped). days: VM detections tested in the last N days only (the export window)."""
+    vmscope.set_scope(tags, days)
     snap = {"platform": platform, "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "sources": {}, "data": {}}
+            "sources": {}, "data": {}, "scope": {"tags": vmscope.TAGS, "days": vmscope.DAYS}}
     for src in only:
         t0 = time.time()
         progress(src, "starting")

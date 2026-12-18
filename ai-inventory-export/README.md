@@ -92,16 +92,21 @@ Fill in the `[qualys]` section:
 ```ini
 [qualys]
 platform = us02
-client_id = ...          # an OAuth client (My Profile > Auth ID Client Management)
+# an OAuth client (My Profile > Auth ID Client Management)
+client_id = ...
 client_secret = ...
 # username = ...         # or a user name and password instead
 # password = ...
 
 [output]
-aibom = true             # also write ai-bom.cdx.json
-json = true              # also write ai-assets.json
+# also write ai-bom.cdx.json and ai-assets.json
+aibom = true
+json = true
 zip = false
-window_days = 0          # 0 = all assets, like the Qualys console
+# 0 = all assets, like the Qualys console
+window_days = 0
+# optional: only assets with any of these Qualys tags, e.g. tags = Prod,Cloud Agent
+tags =
 ```
 
 For a private cloud platform, set `api_url` and `gateway_url` instead of `platform`. Never commit or share the
@@ -208,7 +213,8 @@ environment variables and `.env`.
 | `aibom` | `--aibom` / `--no-aibom` | false | Also write `ai-bom.cdx.json` (`--no-aibom` overrides the config file) |
 | `json` | `--json` / `--no-json` | false | Also write `ai-assets.json` (`--no-json` overrides the config file) |
 | `json_unclassified` | `--json-unclassified` | false | Add the unclassified lists to `ai-assets.json` |
-| `window_days` | `--window DAYS` | 0 (all) | Only assets seen in the last DAYS days |
+| `window_days` | `--window DAYS` | 0 (all) | Only assets seen in the last DAYS days. VMDR detections older than that are not fetched either, which makes a large subscription's pages smaller |
+| `tags` | `--tags "Tag A,Tag B"` | (all) | Only assets with any of these Qualys asset tags (names): the CSAM AI assets and every VMDR detection call. Cloud, posture, TotalAI and container sources are not tag-scoped |
 | `all_components` | `--all-components` | false | List every software component on AI assets, not only AI ones |
 | `save_snapshot` | `--save-snapshot` | false | Keep the raw collected data as `snapshot.json` |
 | | `--snapshot FILE` | | Export a saved `snapshot.json` again, without calling Qualys |
@@ -226,6 +232,7 @@ Precedence: command line > config file > environment > `.env`.
 | `QUALYS_API_URL` / `QUALYS_GATEWAY_URL` | `QUALYS_API_BASE` / `QUALYS_GATEWAY` | Private platform URLs (https only). Without `QUALYS_POD`, one URL of a known platform is enough |
 | `ENV_FILE` | | Another `.env` file |
 | `AI_INVENTORY_CONFIG` | | Another config file |
+| `QUALYS_API_TIMEOUT` | | Seconds one VMDR API request may take (default 900). A detection page that times out is asked for again with half as many hosts |
 
 ```bash
 QUALYS_USER=your_api_user QUALYS_PASS='your_password' QUALYS_POD=ca01 python3 ai_inventory_export.py --zip
@@ -279,6 +286,7 @@ run; if one item, page or account inside a source fails, the rest of that source
 | `ERROR: --out ... is the tool's own folder` | Choose another output folder. The current folder is refused too when it holds `ai-inventory.conf` or `.env` |
 | `ERROR: writing the output ... failed` (exit 2) | The output folder could not be written (permissions, disk full, a file in the way) |
 | A file is missing | Tables with no rows are left out |
+| `no answer in 900s` / a source runs for a long time | Each VMDR detection call takes a minute or more because Qualys reads the subscription before it answers. Set `QUALYS_API_TIMEOUT=1800`, set `window_days`, or split the subscription into runs with `--tags` |
 | Counts differ from the Qualys console | Use `window_days` to match the console's time filter. Cloud posture can lag the inventory by a few hours |
 
 ## Security
@@ -305,4 +313,4 @@ run; if one item, page or account inside a source fails, the rest of that source
 
 Yash Jhunjhunwala (Lead SME, Cloud Security)
 Project: ai-inventory-export
-Last updated: 15 December 2026
+Last updated: 17 December 2026

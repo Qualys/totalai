@@ -6,6 +6,7 @@ HTTPS_PROXY / NO_PROXY / SSL_CERT_FILE work through urllib as usual.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import re
@@ -75,6 +76,15 @@ PLATFORM_NAMES = {"us01": "US Platform 1", "us02": "US Platform 2", "us03": "US 
 
 class QualysError(RuntimeError):
     """An API call failed; the message is safe to show (no credentials)."""
+
+
+class QualysTimeout(QualysError):
+    """A VM API request got no complete answer within the timeout (raised when the caller handles timeouts itself)."""
+
+
+# Seconds one VM API request may take. A detection call over a whole large subscription can be slow (Qualys reads every
+# host before it answers); a detection page that still times out is asked for again in half the size (collect.vm_pages).
+API_TIMEOUT = int(os.environ.get("QUALYS_API_TIMEOUT") or 900)
 
 
 def _unquote(v: str) -> str:
@@ -291,7 +301,8 @@ class Qualys:
         raise QualysError(f"{method} {path.split('?')[0]}: gave up after {retries} attempts")
 
     # ── VM API (Basic auth, XML) ────────────────────────────────────────
-    def api_call(self, path: str, params: dict, retries: int = 3) -> str:
+    def api_call(self, path: str, params: dict, retries: int = 3, retry_timeouts: bool = True) -> str:
+        """retry_timeouts=False: a timeout raises QualysTimeout at once, so the caller can ask for less."""
         attempt, limited = 0, 0
         while attempt < retries:
             # OAuth client: the same JWT works on the classic API (/api/2.0 and later); otherwise Basic auth
@@ -302,7 +313,7 @@ class Qualys:
             self._count()
             attempt += 1
             try:
-                with _urlopen(req, timeout=1800) as r:
+                with _urlopen(req, timeout=API_TIMEOUT) as r:
                     return r.read().decode("utf-8", "replace")
             except urllib.error.HTTPError as e:
                 if e.code == 429 and limited < RATE_LIMIT_RETRIES:
@@ -317,9 +328,15 @@ class Qualys:
                     sleep(15 * attempt)
                     continue
                 raise _http_error(e, f"POST {path}") from None
-            except (urllib.error.URLError, TimeoutError) as e:
+            except (urllib.error.URLError, TimeoutError, http.client.IncompleteRead, ConnectionResetError) as e:
+                timed_out = isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError)
+                if timed_out and not retry_timeouts:
+                    raise QualysTimeout(f"POST {path}: no answer in {API_TIMEOUT}s") from None
                 if attempt < retries:
                     sleep(10 * attempt)
                     continue
+                if timed_out:
+                    raise QualysError(f"POST {path}: no answer in {API_TIMEOUT}s after {retries} tries - set "
+                                      f"QUALYS_API_TIMEOUT higher, or narrow the run with --tags") from None
                 raise QualysError(f"Cannot reach {self.api} ({getattr(e, 'reason', e)}) - check network / proxy") from None
         raise QualysError(f"POST {path}: gave up after {retries} attempts")
