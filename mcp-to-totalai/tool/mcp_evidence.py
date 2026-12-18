@@ -37,10 +37,89 @@ RANK = {"confirmed": 3, "likely": 2, "potential": 1, "": 0}
 MAX_PAGES = 10000                                    # hard stop for scroll paging
 warn = lambda msg: logging.getLogger("mcp_detect_to_scan").warning(msg)
 
-MCP_CMD = re.compile(r"@modelcontextprotocol/|\bmcp[-_]server|[-_]mcp\b|\bmcp[-_][\w.-]+|\w+_mcp:app|\bmcpserver\b|"
-                     r"\bfastmcp\b|\bsupergateway\b|\bmcp-proxy\b|\bvulnmcp\b", re.I)
-NOT_SERVER = re.compile(r"^\s*(\S*[/\\])?(tee|tail|grep|less|cat|docker(-buildx|-proxy)?|containerd-shim\S*|"
-                        r"cmd\.exe\s+/c\s+\S+\.cmd)\b", re.I)
+# '_' and '-' are separators here ('ecs_mcp_server:app' must match), so no \b next to them
+_B, _E = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
+MCP_CMD = re.compile(_B + r"mcp[-_]server|[-_]mcp" + _E + "|" + _B + r"mcp[-_][\w.-]+|\w*mcp\w*:app\b|"
+                     r"@modelcontextprotocol/|@[\w.-]+/mcp" + _E + r"|\bmcpserver\b|\bfastmcp\b|\bsupergateway\b|"
+                     r"\bmcp-proxy\b|\bvulnmcp\b", re.I)
+# commands that only touch MCP-named things but are not servers. Matched on the executable (first token of the
+# command, after the ps columns): 'docker-entrypoint.sh node ...' is NOT 'docker'
+NOT_SERVER = re.compile(r"^\s*\"?(\S*[/\\])?(tee|tail|grep|less|cat|docker(-buildx|-proxy)?|containerd-shim\S*|"
+                        r"cmd\.exe\"?\s+/c\s+\S+\.cmd|gitlab-runner|gitlab-\w+|journalctl|logger|rsyslogd)"
+                        r"(?![\w.-])", re.I)
+# 'ps aux' columns in front of the command: USER PID %CPU %MEM VSZ RSS TTY STAT START TIME
+PS_PREFIX = re.compile(r"^\S+\s+\d+\s+[\d.]+\s+[\d.]+\s+\d+\s+\d+\s+\S+\s+\S+\s+\S+(?:\s+\S+){0,4}?\s+\d+:\d\d(?::\d\d)?\s+")
+# Process lines from 'ps auxwwe' carry the environment after the command (VAR=value ...). The MCP match must look at
+# the command only: an env value (a secret ARN, a GitLab feature flag 'mcp_server') is not an MCP server
+# (CRM-165108, CRM-164822). Ports may still come from the environment (MCP_PORT=...). (?<!\S) keeps it linear.
+ENV_PAIR = re.compile(r"(?<!\S)[A-Za-z_][A-Za-z0-9_]*=\S*")
+# a file argument that merely contains 'mcp' (log files, configs) is not an MCP server: 'tee vulnerable-mcp.log'
+MCP_FILE_ONLY = re.compile(r"\S*mcp\S*\.(log|txt|out|err|json|ya?ml|toml|md|pid|lock|csv)\b", re.I)
+# Secrets in command lines must never reach the CSV or the log (CRM-161223, CRM-161833, VULN-514754).
+# Keys are matched only in key shape - a --flag, VAR=, key: or a JSON key - so 'mcp-server-auth' or 'auth_mcp:app'
+# are left alone; a value that is itself the next --flag is never taken.
+_KEY = (r"(?:api[_-]?key|apikey|token|secret|passw(?:or)?d|pass|pwd|auth(?:orization)?|bearer|credentials?|"
+        r"private[_-]?key|access[_-]?key|client[_-]?secret|session[_-]?id)")
+_VAL = r"(\"[^\"]*\"|'[^']*'|(?!-)[^\s\"',;}]+)"
+_SECRET_RX = (
+    (re.compile(r"(\"[\w-]*" + _KEY + r"[\w-]*\"\s*:\s*)\"[^\"]*\"", re.I), r'\1"<redacted>"'),           # JSON
+    (re.compile(r"((?<!\S)--?[\w-]*" + _KEY + r"[\w-]*)(=|:\s*|\s+)" + _VAL, re.I), r"\1\2<redacted>"),  # --flag
+    (re.compile(r"((?<![\w./-])[A-Za-z_]?\w*" + _KEY + r"\w*)(=)" + _VAL, re.I), r"\1\2<redacted>"),     # VAR=
+    (re.compile(r"(://)[^/@\s:]+:[^/@\s]+@"), r"\1<redacted>@"),
+    (re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}", re.I), r"\1 <redacted>"),
+    (re.compile(r"\b(?:sk|pk|ghp|gho|ghs|xox[abp]|AKIA|ASIA|glpat|eyJ)[A-Za-z0-9._-]{12,}"), "<redacted>"),
+)
+
+
+def redact(text):
+    """Command line / evidence with credential-looking values replaced by <redacted>."""
+    text = text or ""
+    for rx, rep in _SECRET_RX:
+        text = rx.sub(rep, text)
+    return text
+
+
+def command_of(line):
+    """A ps-style process line -> the command and its arguments (ps columns and trailing VAR=value env removed).
+    NOT redacted: ports and names are read from it; redact() before writing it anywhere."""
+    return ENV_PAIR.sub("", PS_PREFIX.sub("", line)).strip()
+
+
+def command_only(line):
+    """command_of(), redacted - safe for the CSV and the log."""
+    return redact(command_of(line))
+
+
+def is_mcp_command(cmd):
+    """MCP-named command (argv only, env already removed), not a log/tail/grep/runner, not just an mcp-named file."""
+    if NOT_SERVER.search(cmd):
+        return False
+    return bool(MCP_CMD.search(MCP_FILE_ONLY.sub(" ", cmd)))
+
+
+def process_rows(text):
+    """Process-list RESULTS -> [(command, whole row)]. The IG process QIDs are tab-separated tables (Windows 45517:
+    Name, CommandLine, ...; Linux 45551/45565: User, PID, ..., COMMAND, RealPath, PackageName, Version, Arguments;
+    macOS 45594: ..., COMMAND, InstallPath, ...). The command is CommandLine, or COMMAND + Arguments. Anything else
+    (ps auxwwe text) is one process per line."""
+    lines = text.splitlines()
+    if lines and "\t" in lines[0]:
+        hdr = [h.strip().lower() for h in lines[0].split("\t")]
+        ix = {n: hdr.index(n) for n in ("commandline", "command", "arguments", "executablepath", "name") if n in hdr}
+        if "commandline" in ix or "command" in ix:
+            out = []
+            for l in lines[1:]:
+                f = l.split("\t")
+                g = lambda n: f[ix[n]].strip() if n in ix and ix[n] < len(f) and f[ix[n]].strip() not in ("N/A", "") \
+                    else ""
+                cmd = g("commandline") or " ".join(x for x in (g("command"), g("arguments")) if x) or \
+                    g("executablepath") or g("name")
+                if cmd:
+                    out.append((ENV_PAIR.sub("", cmd).strip(), l))
+            return out
+    return [(command_of(l), l) for l in lines if l.strip()]
+
+
 # Listen port in a command line, best first: --port, then an MCP-named variable (MCP_PORT=, FASTMCP_PORT=),
 # then PORT= / SERVER_PORT= / HTTP_PORT= ... - but never another service's port (DB_PORT=5432, REDIS_PORT=6379)
 _V = r"(?:\$\{\w+:-)?(\d{2,5})\b"
@@ -89,22 +168,21 @@ def transport_of(cmd):
 def parse_processes(text):
     """Running-process RESULTS -> {port: dict(server, cmd, transport, path, path_known)} (listeners only)."""
     out = {}
-    for line in text.splitlines():
-        cmd = re.sub(r"\^+", "", line).strip()
-        if not MCP_CMD.search(cmd) or NOT_SERVER.search(cmd):
+    for cmd, full in process_rows(re.sub(r"\^+", "", text)):
+        if not is_mcp_command(cmd):                             # argv only: env values never match
             continue
-        port = port_in(cmd)
+        port = port_in(cmd) or port_in(full)                    # --port first, then MCP_PORT= etc. in the env
         if not port:
             continue                                            # stdio / no listener -> not scannable
         bind = (re.search(r"--host[ =]([^\s'\"]+)", cmd) or [None, ""])[1]
         if bind in ("127.0.0.1", "localhost", "::1"):
             continue
         transport, path, known = transport_of(cmd)
-        e = out.setdefault(port, dict(server="", cmd=cmd[:300], transport=transport, path=path,
-                                               path_known=known))
+        safe = redact(cmd)[:300]                                # what reaches the CSV / log
+        e = out.setdefault(port, dict(server="", cmd=safe, transport=transport, path=path, path_known=known))
         e["server"] = e["server"] or mcp_name(cmd)
         if known and not e["path_known"]:
-            e.update(cmd=cmd[:300], transport=transport, path=path, path_known=True)
+            e.update(cmd=safe, transport=transport, path=path, path_known=True)
     return out
 
 
@@ -137,16 +215,17 @@ def parse_containers(text):
             f = l.split("_-_")
             g = lambda n: f[ix(n)].strip() if ix(n) is not None and ix(n) < len(f) else ""
             pub, unpub = _ports(g("PORTS"))
-            out.append(dict(name=g("NAMES"), image=g("IMAGE"), command=g("COMMAND").strip('"'), status=g("STATUS"),
-                            pub=pub, unpub=unpub))
+            out.append(dict(name=g("NAMES"), image=g("IMAGE"), command=g("COMMAND").strip('"'),
+                            status=g("STATUS"), pub=pub, unpub=unpub))
     elif lines and lines[0].startswith("CONTAINER ID"):
         cols = [m.start() for m in re.finditer(r"\S+(?: \S+)*", lines[0])]
         names = re.findall(r"\S+(?: \S+)*", lines[0])
         for l in lines[1:]:
             f = {n: l[s:(cols[i + 1] if i + 1 < len(cols) else None)].strip() for i, (n, s) in enumerate(zip(names, cols))}
             pub, unpub = _ports(f.get("PORTS"))
-            out.append(dict(name=f.get("NAMES", ""), image=f.get("IMAGE", ""), command=f.get("COMMAND", "").strip('"'),
-                            status=f.get("STATUS", ""), pub=pub, unpub=unpub))
+            out.append(dict(name=f.get("NAMES", ""), image=f.get("IMAGE", ""),
+                            command=f.get("COMMAND", "").strip('"'), status=f.get("STATUS", ""),
+                            pub=pub, unpub=unpub))
     return out
 
 
@@ -268,7 +347,10 @@ def collect(pages):
 
 # ---------------------------------------------------------------- candidates
 def is_mcp_container(c):
-    return bool(MCP_CMD.search(f"{c['image']} {c['command']}") or re.search(r"mcp", c["name"] + c["image"], re.I))
+    if NOT_SERVER.search(c["command"]) or re.search(r"gitlab", c["image"], re.I):
+        return False
+    return bool(MCP_CMD.search(f"{c['image']} {MCP_FILE_ONLY.sub(' ', c['command'])}") or
+                re.search(r"mcp", c["name"] + c["image"], re.I))
 
 
 def host_candidates(ev, csam_ports=frozenset()):
@@ -296,7 +378,7 @@ def host_candidates(ev, csam_ports=frozenset()):
             out[hp] = dict(port=hp, path=path, transport=transport, server=c["name"] or mcp_name(c["command"]),
                            image=c["image"], cport=cp, front=front,
                            source=f"container QID {c['qid']}", confidence=conf, last_found=c["last"],
-                           evidence=f"container {c['name']} ({c['image']}) {hp}->{cp}: {c['command'][:200]}",
+                           evidence=f"container {c['name']} ({c['image']}) {hp}->{cp}: {redact(c['command'])[:200]}",
                            note="; ".join(why))
     covered = {cp for c in ev["containers"] if is_mcp_container(c) for _, cp in c["pub"]} | \
               {u for c in ev["containers"] if is_mcp_container(c) for u in c["unpub"]}

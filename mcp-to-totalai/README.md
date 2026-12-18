@@ -29,7 +29,8 @@ mcp-to-totalai/
 ├── run.sh             the script to run
 ├── CHANGELOG.md       versions and what changed
 ├── VERSION
-└── tool/              the Python code (standard library only, nothing to install)
+├── tool/              the Python code (standard library only, nothing to install)
+└── tests/             offline tests of the detection rules: python3 -m unittest discover -s tests
 ```
 
 Results go to `out/` in the folder you run from.
@@ -220,6 +221,11 @@ Each `plan` writes a new CSV, so earlier runs are kept.
 
 ## Good to know
 
+- **No secrets in the output.** Command lines in the `evidence` column and the run log are redacted: API keys,
+  tokens, passwords, `user:pass@` in URLs and Bearer values become `<redacted>`, and environment variables are left out.
+- **What counts as confirmed.** A QID 48288 reply that only MCP servers give: an initialize result, the SSE
+  `endpoint` event, an MCP SDK error message or an `Mcp-Session-Id` header. Pages that merely mention MCP, echo the
+  request, or answer with a generic 401 / JSON-RPC error do not count.
 - **MCP auth.** Scans run without MCP auth unless `apply --auth-type` is used. The `auth` column flags servers where
   a 401 or OAuth challenge was seen. For those, set the auth on the TotalAI asset in the UI and rescan.
 - **Internal scanner IDs.** TotalAI uses its own appliance IDs. The ID shown in the VMDR appliance list does not work.
