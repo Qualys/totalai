@@ -2,13 +2,16 @@
 
 Check your version with `./run.sh --version`. Every run log (`out/*_run.log`) also starts with the version.
 
-Versions follow [semantic versioning](https://semver.org/):
+Versions follow [semantic versioning](https://semver.org/): MAJOR.MINOR.PATCH. The number that goes up tells you
+what kind of change a release is:
 
-| Change | Bump | Meaning for you |
+| Number that goes up | Kind of change | Meaning for you |
 |---|---|---|
-| **MAJOR** (2.0.0) | Incompatible | The CSV format, a command or an option changed. Re-run `plan`; CSVs from older versions may not work with `apply` |
-| **MINOR** (1.1.0) | New feature | Something added. Existing CSVs and commands keep working |
-| **PATCH** (1.0.1) | Fix | Bug fixes only |
+| **MAJOR**.minor.patch | Incompatible | The CSV format, a command or an option changed. Re-run `plan`; CSVs from older versions may not work with `apply` |
+| major.**MINOR**.patch | New feature | Something added. Existing CSVs and commands keep working |
+| major.minor.**PATCH** | Fix | Bug fixes only |
+
+Every release so far is 1.x: the CSV format and the commands have stayed compatible since 1.0.0.
 
 To upgrade, replace the whole folder but keep your `.env` and `out/`.
 
