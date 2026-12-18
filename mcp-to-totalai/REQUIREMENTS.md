@@ -35,7 +35,15 @@ Find your platform at https://www.qualys.com/platform-identification/. On a priv
 
 ## 3. Qualys user
 
-One API-enabled Qualys user with access to:
+One API-enabled Qualys user:
+
+- **API access.** Manager users have it. For any other user, a Manager enables it once: Administration >
+  Users > Roles and Scopes > **API Access**, and in VMDR the user role's **API** checkbox.
+- **No SSO.** The Qualys APIs don't accept single sign-on logins: use a user that signs in with a password.
+- **Read-only for `check`, `plan` and `status`; write for `apply`.** Least privilege: a reader user for
+  `plan` / `status`, and a user with the TotalAI write permissions below only for whoever runs `apply`.
+
+It needs access to:
 
 | Module | Used for | Used by | If missing |
 |---|---|---|---|
@@ -46,6 +54,23 @@ One API-enabled Qualys user with access to:
 | **TotalAI**: view assets | Skips MCP servers that are already TotalAI assets | plan, apply | Required |
 | **TotalAI**: create assets, launch scans | Onboards the MCP servers and scans them | apply | Required for apply |
 | **TotalAI**: scanner appliances | The internal scanner appliances (IDs and tags) TotalAI can use | plan, apply | Needed only for MCP servers on private addresses |
+
+### Permissions and the APIs they allow
+
+| Module | Permission (as Qualys names it) | APIs used | Commands |
+|---|---|---|---|
+| Login | API access (above) | `POST {gateway}/auth` | all |
+| VMDR | Module access + user role **API** checkbox (a Reader is enough) | `/api/4.0/fo/asset/host/vm/detection/`, `/api/2.0/fo/scan/?action=list`, `/api/2.0/fo/appliance/?action=list` | check, plan |
+| CSAM | Module access + **API Access** | `POST /rest/2.0/search/am/asset` | check, plan |
+| TotalAI (read) | **TotalAI UI Access** (the **TA Reader** role has it) | `POST /tai/api/1.1/asset/search`, `GET /tai/api/1.1/scan/{id}`, `POST /tas/rest/appliance/1.0/search` | check, plan, apply, status |
+| TotalAI (write) | Creating MCP assets and **TotalAI Scan Launch**: the **TA Manager** role has both; TA Reader has neither | `POST /tai/api/1.1/asset/`, `POST /tai/api/1.1/scan/launch` | apply |
+
+Qualys permission names come from the Qualys documentation:
+[TotalAI roles](https://docs.qualys.com/en/admin/portal/latest/default_roles_and_permissions/total_ai.htm) and
+[CSAM API authentication](https://docs.qualys.com/en/csam/api/get_started/API_Authentication.htm).
+The TotalAI page lists TotalAI UI Access, TotalAI Scan Launch and the model create / edit / delete permissions;
+if you build a custom role instead of TA Manager, give it Scan Launch and the create permission, then run `apply` on
+one row to confirm.
 
 Notes:
 - **Scope follows the user.** A user limited to some asset groups or tags only finds MCP servers on those hosts.

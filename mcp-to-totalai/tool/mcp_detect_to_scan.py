@@ -54,15 +54,17 @@ import mcp_scan_prep as prep                      # noqa: E402  VM detection pag
 import mcp_evidence as mev                        # noqa: E402  processes/containers/ports/CSAM/appliances
 from server import totalai                        # noqa: E402  TotalAI asset create + scan launch
 
-__version__ = "1.0.1"                             # semver; every change gets a CHANGELOG.md entry
+__version__ = "1.1.0"                             # semver; every change gets a CHANGELOG.md entry
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 AI_QIDS_FILES = (os.path.join(_HERE, "ai_ig_qids.json"),                       # shipped with the script
-                 os.path.join(_HERE, "..", "qualys-kb", "ai_ig_qids.json"))     # repo copy, if newer
+                 os.path.join(_HERE, "..", "..", "..", "qualys-kb", "ai_ig_qids.json"))  # fallback if missing: repo copy
 DONE = {"FINISHED", "COMPLETED", "ERROR", "FAILED", "CANCELED", "CANCELLED", "NO_HOST_ALIVE"}
 STRONG_48288 = {"definitive"}
 WEAK_48288 = {"likely_network", "auth_required", "self_described"}
 GONE_STATES = {"TERMINATED", "SHUTTING-DOWN", "DELETED"}      # never scannable again -> dropped from scope
+STOPPED_STATES = {"STOPPED", "STOPPING"}                      # + any "...deallocated" (Azure) and GCP TERMINATED
+DEFAULT_VERDICTS = STRONG_48288 | WEAK_48288                 # plan --verdicts default
 LOG = logging.getLogger("mcp_detect_to_scan")
 log = lambda *a: LOG.info(" ".join(str(x) for x in a))
 err = lambda *a: LOG.error(" ".join(str(x) for x in a))
@@ -204,6 +206,33 @@ def host_details(pages):
 
 
 # ================================================================ helpers
+def _gcp(c):
+    return bool(re.match(r"\s*(gcp|google)", c.get("cloud") or "", re.I))
+
+
+def machine_gone(c):
+    """Instance no longer exists. GCP TERMINATED is a stopped VM (it can be started again), so it is not gone."""
+    st = (c.get("instance_state") or "").upper()
+    return st in GONE_STATES and not (st == "TERMINATED" and _gcp(c))
+
+
+def machine_stopped(c):
+    st = (c.get("instance_state") or "").upper()
+    return st in STOPPED_STATES or "DEALLOCATED" in st or (st == "TERMINATED" and _gcp(c))
+
+
+def scan_date(v):
+    """TotalAI scanDate (epoch ms, or already a date string) -> ISO string; never raises."""
+    if v in (None, ""):
+        return ""
+    if isinstance(v, (int, float)) or re.fullmatch(r"\d+(\.\d+)?", str(v).strip()):
+        try:
+            return datetime.fromtimestamp(float(v) / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (ValueError, OverflowError, OSError):
+            pass
+    return str(v)
+
+
 def recent(iso, cutoff):
     if not cutoff:
         return True
@@ -307,7 +336,7 @@ def refresh_status(gw, tok, rows):
             continue
         r["scan_status"] = str(st.get("status") or st.get("scanStatus") or "").upper()
         if st.get("scanDate"):
-            r["scan_date"] = datetime.fromtimestamp(st["scanDate"] / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            r["scan_date"] = scan_date(st["scanDate"])
         r["totalai_scanner"] = (st.get("scanner") or {}).get("name") or ("Qualys external" if r.get(
             "scanner_type") == "EXTERNAL" else r.get("totalai_scanner", ""))
         n += 1
@@ -433,6 +462,7 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
         cs = csam.get(h.get("asset_id"), {})
         h["public_ip"] = h.get("public_ip") or cs.get("public_ip", "")
         h["public_dns"] = h.get("public_dns") or cs.get("public_dns", "")
+        h["cloud"] = h.get("cloud") or cs.get("cloud_provider", "")
         for k in ("instance_state", "agent_last_checked_in", "agent_last_activity", "inventory_last_updated",
                   "last_vm_scan", "asset_last_modified"):
             h[k] = cs.get(k, "")
@@ -448,20 +478,25 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
             _, rhost, _, rpath = url_parts(best.get("url"))
             fresh = recent(best.get("last_found"), cutoff)
             c = hc.get(port)
-            if c and best["verdict"] in STRONG_48288 and rpath and rpath != "/":
-                if "path" in (c.get("note") or "") or c["path"] != rpath:
+            if c and best["verdict"] in STRONG_48288:
+                if rpath and rpath != "/" and ("path" in (c.get("note") or "") or c["path"] != rpath):
                     c["path"] = rpath
                     c["note"] = re.sub(r";?\s*MCP path not in the command - /mcp assumed", "", c["note"]).strip("; ")
                     c["note"] = (c["note"] + "; " if c["note"] else "") + \
                         f"path from QID 48288 handshake ({(best.get('last_found') or '')[:10]})"
                     if c["confidence"] == "potential" and up(port) and "front" not in c["note"]:
                         c["confidence"] = "likely"
+                elif rpath == "/" and "/mcp assumed" in (c.get("note") or ""):
+                    c["path"] = "/"                   # the handshake answered at /, not at the assumed /mcp
+                    c["note"] = re.sub(r";?\s*MCP path not in the command - /mcp assumed", "", c["note"]).strip("; ")
+                    c["note"] = (c["note"] + "; " if c["note"] else "") + \
+                        f"MCP answered at / in QID 48288 handshake ({(best.get('last_found') or '')[:10]})"
                 if fresh:
                     c.update(confidence="confirmed", source=c["source"] + " + QID 48288")
                     c["last_found"] = max(c["last_found"] or "", best.get("last_found") or "")
                 c["probe_host"] = rhost
-            elif not c and best["verdict"] in verdicts | STRONG_48288 | WEAK_48288 and fresh:
-                hc[port] = dict(port=port, path=rpath if rpath and rpath != "/" else "/mcp",
+            elif not c and best["verdict"] in verdicts | STRONG_48288 and fresh:
+                hc[port] = dict(port=port, path=rpath if rpath and (rpath != "/" or best["verdict"] in STRONG_48288) else "/mcp",
                                 transport=best.get("transport") or "", server=best.get("server") or "",
                                 source=f"QID {prep.QID_SERVER}",
                                 confidence="confirmed" if best["verdict"] in STRONG_48288 else "potential",
@@ -487,7 +522,7 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
                                                        "last_vm_scan", "asset_last_modified")})
             row["port_last_seen_csam"] = cs.get("port_seen", {}).get(port, "")
             reached = set(e["reached"])
-            if c.get("probe_host") and not totalai.PRIVATE.match(c["probe_host"]):
+            if c.get("probe_host") and not totalai.is_private_host(c["probe_host"]):
                 reached.add((c["probe_host"].lower(), port))
             row["exposure"] = mev.exposure(h, port, reached)
             row["port_listening"] = "yes" if (port in e["listening"] or port in cs.get("open_ports", ())) else \
@@ -497,7 +532,7 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
     if cutoff:
         log(f"      {len(cands)} MCP server(s) with evidence from the last {a.days} day(s)")
     # out of scope: cloud instances that no longer exist (they can never be scanned again)
-    gone = [c for c in cands if (c.get("instance_state") or "").upper() in GONE_STATES]
+    gone = [c for c in cands if machine_gone(c)]
     if gone:
         hosts_gone = sorted({f"{c.get('dns') or c.get('ip')} ({c['instance_state'].lower()})" for c in gone})
         log(f"      out of scope: {len(gone)} MCP server(s) on {len(hosts_gone)} terminated instance(s): "
@@ -522,20 +557,21 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
         c.update({k: "" for k in ("scanner_used", "scanner_used_type", "scanner_used_id", "scanner_used_online",
                                   "scan_ref", "scan_title", "scan_launched", "scanner_note")})
         c["last_scanner_scan"] = e["scanner_scan"].get("start", "")
-        c["scan_route_last_hop"] = (e["route"][-1] + (" (private)" if totalai.PRIVATE.match(e["route"][-1])
+        c["scan_route_last_hop"] = (e["route"][-1] + (" (private)" if totalai.is_private_host(e["route"][-1])
                                                       else " (public)")) if e["route"] else ""
         c.update(sh.get(c["host_id"], {}))
 
     # scanner per candidate
     for c in cands:
         st = (c.get("instance_state") or "").upper()
-        if st in ("STOPPED", "STOPPING", "DEALLOCATED"):
-            c["warning"] = f"cloud instance is {st.lower()} - start it, then re-run"
+        if machine_stopped(c):
+            c["warning"] = f"cloud instance is {st.lower()}{' (GCP: stopped)' if st == 'TERMINATED' else ''} - " \
+                           "start it, then re-run"
         internal = c["exposure"] == "internal" or a.scanner == "INTERNAL"
         if a.scanner == "EXTERNAL" or (a.scanner == "auto" and not internal):
             addr = c.get("public_dns") or c.get("public_ip") or c.get("probe_host") or c.get("ip")
             c.update(scanner_type="EXTERNAL", scanner_appliance_id="", scanner_appliance_name="", scanner_match="")
-            if totalai.PRIVATE.match(addr or ""):
+            if totalai.is_private_host(addr or ""):
                 c["warning"] = (c.get("warning", "") + "; private address - EXTERNAL scanner cannot reach it").strip("; ")
         else:
             addr = c.get("ip") or c.get("probe_host")
@@ -584,7 +620,7 @@ def plan(gw, tok, cands, min_conf):
         ex = existing_lookup(have, c)
         p = dict(c, existing=dict(id=str(ex.get("id")), name=ex.get("name")) if ex else None,
                  totalai_asset_id=str(ex.get("id")) if ex else "", totalai_name=(ex or {}).get("name", ""),
-                 action="skip" if ex else "create", private_address=bool(totalai.PRIVATE.match(url_parts(c["url"])[1])))
+                 action="skip" if ex else "create")
         reasons = [p.get("warning")] if p.get("warning") else []
         if ex:
             reasons.append(f"already in TotalAI (asset {ex.get('id')}) - set action to rescan to scan it again")
@@ -599,8 +635,25 @@ def plan(gw, tok, cands, min_conf):
         p["warning"] = "; ".join(dict.fromkeys(r for r in reasons if r))
         planned.append(p)
     order = {"create": 0, "rescan": 1, "skip": 2}
-    planned.sort(key=lambda p: (order[p["action"]], -mev.RANK[p["confidence"]], p.get("dns") or "", int(p["port"])))
+    key = lambda p: (order[p["action"]], -mev.RANK[p["confidence"]], p.get("dns") or "", int(p["port"]))
+    planned.sort(key=key)
+    dedupe(planned)                                   # best row per URL wins (sorted first)
+    planned.sort(key=key)
     return planned
+
+
+def dedupe(planned, label=lambda i, p: p["url"]):
+    """One TotalAI asset per URL per run: a later create / rescan row for a URL already planned becomes skip."""
+    seen = {}
+    for i, p in enumerate(planned):
+        if p["action"] == "skip":
+            continue
+        k = totalai.base_url(p["url"])[0]
+        if k in seen:
+            p["action"] = "skip"
+            p["warning"] = "; ".join(x for x in (p.get("warning"), f"duplicate of {seen[k]} in this plan") if x)
+        else:
+            seen[k] = label(i, p)
 
 
 def plan_from_csv(gw, tok, rows):
@@ -624,17 +677,24 @@ def plan_from_csv(gw, tok, rows):
         action = (r.get("action") or "create").strip().lower()
         if action not in ACTIONS:
             action, c["warning"] = "skip", f"row {n}: action '{action}' is not one of {', '.join(ACTIONS)}"
+        elif action == "create" and ex and (r.get("result") or "").strip().upper() == "FAILED":
+            action = "reuse"                          # an earlier create failed but the asset exists: scan it
+            c["warning"] = f"already in TotalAI (asset {ex.get('id')}) after a failed apply - scanning it"
         elif action == "create" and ex:
             action = "skip"
             c["warning"] = f"already in TotalAI (asset {ex.get('id')}) - set action to rescan to scan it again"
+        elif action == "rescan" and not ex and str(r.get("totalai_asset_id") or "").strip().isdigit():
+            tid = str(r["totalai_asset_id"]).strip()  # URL not found (e.g. edited) but the asset ID is known
+            ex = dict(id=tid, name=c["name"])
+            action, c["warning"] = "reuse", f"URL not found in TotalAI - rescanning asset {tid} by its ID"
         elif action == "rescan":
             action = "reuse" if ex else "create"
         if c["scanner_type"] not in ("EXTERNAL", "INTERNAL"):
             action, c["warning"] = "skip", f"scanner_type must be EXTERNAL or INTERNAL, not {c['scanner_type']}"
         c.update(action=action, existing=dict(id=str(ex.get("id")), name=ex.get("name")) if ex else None,
-                 totalai_asset_id=str(ex.get("id")) if ex else (r.get("totalai_asset_id") or ""),
-                 private_address=bool(totalai.PRIVATE.match(host)))
+                 totalai_asset_id=str(ex.get("id")) if ex else (r.get("totalai_asset_id") or ""), csv_row=n)
         planned.append(c)
+    dedupe(planned, lambda i, p: f"row {p['csv_row']} ({p['url']})")
     return planned
 
 AUTH_NOTE = ("none - scan runs WITHOUT auth; if this MCP server needs auth, update the auth on the TotalAI "
@@ -674,10 +734,18 @@ def csv_rows(planned, todo=(), results=(), source=None):
                            else p.get("scanner_appliance_name") if p["scanner_type"] == "INTERNAL"
                            else "Qualys external"),
                        result="FAILED" if r.get("error") else
-                       ("SCANNED" if p["action"] == "reuse" else "CREATED + SCANNED") if r.get("scan_id") else "CREATED")
-            row["action"] = "skip"                    # done - a second apply does not repeat it
+                       ("SCANNED" if p["action"] == "reuse" else "CREATED + SCANNED") if r.get("scan_id") else
+                       "NOT SCANNED (--no-scan)" if p["action"] == "reuse" else "CREATED")
+            if r.get("error"):                        # FAILED: keep it planned so the next apply retries it
+                row["action"] = "rescan" if r.get("asset_id") else {"reuse": "rescan"}.get(p["action"], p["action"])
+            elif row["result"].startswith("NOT SCANNED"):
+                row["action"] = "rescan"              # nothing happened: a later apply scans it
+            else:
+                row["action"] = "skip"                # done - a second apply does not repeat it
         elif p.get("result") in ("CREATED + SCANNED", "SCANNED", "CREATED") and p["action"] == "skip":
             row["result"] = p["result"]               # done in an earlier apply - keep its IDs and status
+        elif p.get("result") == "FAILED" and p["action"] != "skip":
+            row["result"] = "FAILED"                  # not retried yet in this run - keep the error
         else:
             row.update(result="SKIPPED" if p["action"] == "skip" else "PLANNED", error="")
         out.append(row)
@@ -752,7 +820,8 @@ The CSV path is optional: plan then writes out/mcp-<date-time>.csv, and apply / 
 
 Public MCP servers are scanned with the Qualys external scanner, private ones with an internal scanner appliance
 picked automatically (the one that last scanned the host, else same subnet / cloud account). Scans run without
-MCP auth unless apply --auth-type is given. Every run appends to out/us02_run.log.
+MCP auth unless apply --auth-type is given. Every plan / apply / status run appends to <CSV name>_run.log
+(for out/us02.csv: out/us02_run.log).
 Help per command: check -h, plan -h, apply -h, status -h (add --help-all for advanced options).
 The platform can also be set once as QUALYS_POD=us02 in the env file."""
 
@@ -778,7 +847,7 @@ def build_parser():
                         epilog=None if full else "Advanced options: check --help-all")
     sp.add_argument("--env-file", help="file with QUALYS_USER / QUALYS_PASS lines (or set them in the environment)")
     sp.add_argument("--help-all", action="help", help=adv("show advanced options too"))
-    sp.add_argument("--pod", choices=sorted(prep.PODS), help="your Qualys platform (or QUALYS_POD in the env file)")
+    sp.add_argument("--pod", choices=sorted(prep.PODS), help="your Qualys platform (or QUALYS_POD in the env file or environment)")
     sp.add_argument("--api", help=adv("VM API server URL (private cloud platform, with --gateway)"))
     sp.add_argument("--gateway", help=adv("gateway URL (private cloud platform, with --api)"))
 
@@ -806,8 +875,10 @@ def build_parser():
     sp.add_argument("--no-csam", action="store_true", help=adv("troubleshooting: skip the CSAM lookup"))
     sp.add_argument("--no-scanner-history", action="store_true", help=adv("troubleshooting: skip scanner history"))
     sp.add_argument("--save-xml", metavar="DIR", help=adv("troubleshooting: keep raw XML + detections CSV"))
-    sp.add_argument("--verdicts", default="definitive,likely_network",
-                    help=adv(f"troubleshooting: QID 48288 verdicts ({','.join(prep.ORDER)})"))
+    sp.add_argument("--verdicts", default=None,
+                    help=adv("troubleshooting: QID 48288 verdicts that add a server without process evidence "
+                             f"(default {','.join(sorted(DEFAULT_VERDICTS))}; definitive is always used; "
+                             f"choices {','.join(prep.ORDER)})"))
 
     sp = sub.add_parser("apply", formatter_class=fmt, help="create assets + launch scans for the rows in the CSV",
                         description="Create TotalAI MCP assets and launch scans for the rows with action create or "
@@ -856,16 +927,41 @@ def credentials(env_file):
     return user, pw
 
 
+def env_first(*names):
+    """First non-empty environment variable of names (the env file is already loaded into the environment)."""
+    return next((os.environ[n].strip() for n in names if (os.environ.get(n) or "").strip()), "")
+
+
+def pod_from_url(url):
+    """A known platform's VM API or gateway URL -> its name ('https://gateway.qg1.apps.qualys.ca' -> 'ca01')."""
+    u = (url or "").strip().rstrip("/").lower()
+    return next((p for p, urls in prep.PODS.items() if u and u in urls), None)
+
+
 def platform(a, cmd):
-    """--pod / --api + --gateway, else QUALYS_POD from the env file or environment -> (name, api, gateway).
-    Call after credentials() so the env file is loaded."""
+    """--pod / --api + --gateway, else the env file or environment -> (name, api, gateway):
+    QUALYS_POD (or QUALYS_PLATFORM), else QUALYS_API_URL + QUALYS_GATEWAY_URL (or QUALYS_API_BASE / QUALYS_GATEWAY);
+    one URL of a known platform is enough. Call after credentials() so the env file is loaded."""
     if not a.pod and not (a.api and a.gateway):
-        a.pod = (os.environ.get("QUALYS_POD") or "").strip().lower() or None
-        if a.pod and a.pod not in prep.PODS:
-            sys.exit(f"QUALYS_POD={a.pod} is not a known platform - use one of: {', '.join(sorted(prep.PODS))}")
+        pod = env_first("QUALYS_POD", "QUALYS_PLATFORM").lower()
+        api = a.api or env_first("QUALYS_API_URL", "QUALYS_API_BASE", "QUALYS_API_SERVER")
+        gw = a.gateway or env_first("QUALYS_GATEWAY_URL", "QUALYS_GATEWAY")
+        if pod:
+            if pod not in prep.PODS:
+                sys.exit(f"QUALYS_POD={pod} is not a known platform - use one of: {', '.join(sorted(prep.PODS))}")
+            a.pod = pod
+        elif api and gw:
+            a.api, a.gateway = api, gw
+            a.pod = pod_from_url(api) if pod_from_url(api) == pod_from_url(gw) else None
+        else:
+            a.pod = pod_from_url(api) or pod_from_url(gw)
+    for name, u in (("--api / QUALYS_API_URL", a.api), ("--gateway / QUALYS_GATEWAY_URL", a.gateway)):
+        if u and not u.lower().startswith("https://"):
+            sys.exit(f"{name} must start with https:// (got {u[:80]})")
     if not a.pod and not (a.api and a.gateway):
-        sys.exit(f"{cmd} needs --pod (your Qualys platform, e.g. --pod us02) or QUALYS_POD in the env file")
-    return a.pod or "custom", a.api or prep.PODS[a.pod][0], a.gateway or prep.PODS[a.pod][1]
+        sys.exit(f"{cmd} needs --pod (your Qualys platform, e.g. --pod us02), or QUALYS_POD (or QUALYS_API_URL + "
+                 "QUALYS_GATEWAY_URL) in the env file or environment")
+    return (a.pod or "custom", (a.api or prep.PODS[a.pod][0]).rstrip("/"), (a.gateway or prep.PODS[a.pod][1]).rstrip("/"))
 
 
 def scanner_summary(todo):
@@ -886,7 +982,7 @@ def cmd_plan(a, stem):
         old = read_csv(a.csv) if os.path.getsize(a.csv) else []
         if any(r.get("totalai_scan_id") for r in old):
             sys.exit(f"{a.csv} already has applied scans - plan into a new file (or use status / apply on it)")
-    verdicts = {v.strip() for v in a.verdicts.split(",") if v.strip()}
+    verdicts = {v.strip() for v in a.verdicts.split(",") if v.strip()} if a.verdicts else set(DEFAULT_VERDICTS)
     if verdicts - set(prep.ORDER):
         sys.exit(f"unknown verdict(s): {', '.join(sorted(verdicts - set(prep.ORDER)))}")
     source = (pod, api, gw)
@@ -974,6 +1070,13 @@ def cmd_apply(a, stem):
     todo = [p for p in planned if p["action"] != "skip"]
     n_create = sum(p["action"] == "create" for p in todo)
     n_scan = 0 if a.no_scan else len(todo)
+    auth_warn = ""
+    if a.auth_type and n_create > 1:                 # one credential goes to EVERY new asset
+        hosts = [url_parts(p["url"])[1] + ":" + p["port"] for p in todo if p["action"] == "create"]
+        auth_warn = (f"WARNING --auth-type {a.auth_type}: the SAME MCP credential will be set on all {n_create} new "
+                     f"assets: {', '.join(hosts)}. If they do not share one credential, set action skip on the "
+                     "others (or run apply once per server).")
+        err(auth_warn)
     if not todo:
         write_csv(a.csv, csv_rows(planned, source=(platform, api, gw)))
         log("Nothing to create or scan (no row with action create or rescan that can be launched).")
@@ -981,27 +1084,37 @@ def cmd_apply(a, stem):
     if not a.yes:
         if not sys.stdin.isatty():
             sys.exit("Not a terminal - review the rows above and re-run apply with -y to proceed")
-        ans = input(f"\nCreate {n_create} asset(s) and launch {n_scan} scan(s) [{scanner_summary(todo)}] "
+        ans = input((f"\n{auth_warn}" if auth_warn else "") +
+                    f"\nCreate {n_create} asset(s) and launch {n_scan} scan(s) [{scanner_summary(todo)}] "
                     f"in TotalAI ({gw})? [y/N] ")
         if ans.strip().lower() not in ("y", "yes"):
             sys.exit("Aborted - nothing was written to TotalAI")
     log(f"[6/6] creating assets{'' if a.no_scan else ' + launching scans'}")
-    results = []
+    results, ran, made = [], [], {}
     try:
         for p in todo:                               # one call per asset: each has its own scanner
+            k = totalai.base_url(p["url"])[0]
+            if p["action"] == "create" and k in made:    # never create the same URL twice in one run
+                p.update(action="skip", warning="; ".join(x for x in (p.get("warning"),
+                                                                      f"asset {made[k]} created for this URL in this run") if x))
+                log(f"  {p['url']} ({p['name']}): skipped - asset {made[k]} already created for this URL in this run")
+                continue
             r = totalai.execute(gw, tok, [p], launch_scan=not a.no_scan, scanner_type=p["scanner_type"],
                                 scanner_appliance=p.get("scanner_appliance_id") or None, auth=auth,
                                 scanner_tags=[t for t in (p.get("scanner_tag_ids") or "").split(",") if t])[0]
             msg = f"  {p['url']}{p['endpoints'][0] if p.get('endpoints') else ''} ({p['name']}): " \
                   f"asset={r.get('asset_id') or '-'} scan={r.get('scan_id') or '-'} {p['scanner_type']}"
             (err(f"{msg} FAILED: {r['error']}") if r.get("error") else log(f"{msg} OK"))
+            if p["action"] == "create" and r.get("asset_id"):
+                made[k] = r["asset_id"]
+            ran.append(p)
             results.append(r)
     finally:                                         # always record what was written, even if interrupted
-        write_csv(a.csv, csv_rows(planned, todo[:len(results)], results, source=(platform, api, gw)))
+        write_csv(a.csv, csv_rows(planned, ran, results, source=(platform, api, gw)))
     if a.wait and any(r.get("scan_id") for r in results):
         log(f"waiting for scans (up to {a.wait_timeout}s)")
         wait_scans(gw, mint_jwt(gw, user, pw), results, a.wait_timeout)
-        write_csv(a.csv, csv_rows(planned, todo, results, source=(platform, api, gw)))
+        write_csv(a.csv, csv_rows(planned, ran, results, source=(platform, api, gw)))
     errs = [r for r in results if r.get("error")]
     if not a.auth_type:
         log("NOTE auth: scans were launched WITHOUT MCP auth - where a server needs auth, set it on the TotalAI "

@@ -89,7 +89,7 @@ ai-bom.cdx.json
 │   └── container image              container
 │       └── container                container
 ├── services[]                                              MCP SERVERS
-│   ├── MCP server on a host         (Confirmed / Likely only)
+│   ├── MCP server on a host         (Confirmed / Likely only; MCP Inspector 48301 and MCP info 6330148 are Likely)
 │   ├── MCP server in TotalAI that is not tied to a host
 │   └── cloud MCP gateway (e.g. Bedrock AgentCore Gateway)
 ├── dependencies[]                                          "RUNS ON"

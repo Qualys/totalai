@@ -65,7 +65,12 @@ def tables(v: dict, comps: dict, all_components: bool = False) -> list[tuple[str
         *[["AI vulnerability QID list", f"{c.get('qids')} QIDs, KnowledgeBase up to {str(c.get('kbLastModified') or '')[:10]}"]
           for c in [v.get("catalog")] if c],
         *[[SUMMARY.get(k, k), val] for k, val in s.items() if isinstance(val, (int, float, str)) and k != "aiAssets"],  # counted above
-        *[[f"Data source: {SOURCE.get(k, k)}", f"{x.get('status')} {x.get('message') or ''}".strip()] for k, x in (v.get("sources") or {}).items()],
+        *[[f"Data source: {SOURCE.get(k, k)}", f"{x.get('status')} {x.get('message') or ''}".strip()]
+          for k, x in sorted((v.get("sources") or {}).items(), key=lambda kv: list(SOURCE).index(kv[0]) if kv[0] in SOURCE else 99)],
+        *[[f"Note: {SOURCE[k]}", n] for k, n in (("totalai", v.get("totalaiNote")), ("containers", v.get("containersNote"))) if n],
+        *[[f"Partial: {SOURCE.get(k, k)}", f"{x['count']} failed: " + "; ".join(str(i) for i in (x.get("items") or [])[:3])
+           + (" ..." if x["count"] > 3 else "")] for k, x in (v.get("sourceFailures") or {}).items()],
+        *[["Listening AI services: AI assets not in the CSAM search (open ports not read)", n] for n in [v.get("notInCsamSearch")] if n],
         *[row for kind, label in UNCLASSIFIED for u in [(v.get("unclassified") or {}).get(kind)] if u
           for row in ([f"Unclassified {label} on AI assets (distinct names)", u.get("names")],
                       [f"Unclassified {label}: names that look AI-related", u.get("possibleAi")])],
@@ -192,7 +197,30 @@ def tables(v: dict, comps: dict, all_components: bool = False) -> list[tuple[str
         [r["kind"], r["name"], r.get("detail"), r["aiHosts"], r["instances"], "Yes" if r["possibleAi"] else ""]
         for kind, _ in UNCLASSIFIED for r in ((v.get("unclassified") or {}).get(kind) or {}).get("top") or []]))
 
-    return [x for x in t if x[2] or x[0] in ("Summary", "Assets")]
+    return t  # every table, in the fixed order of TABLES (empty ones are dropped when written, see csv_files)
+
+
+def _keep(name: str, rows) -> bool:
+    return bool(rows) or name in ("Summary", "Assets")
+
+
+# fixed position of each table = the NN- prefix of its CSV file, the same in every run whether or not other tables are empty
+TABLES = ("Summary", "Assets", "Asset software", "Asset components", "Running AI", "AI extensions", "AI QID detections",
+          "AI vulnerabilities", "Listening AI services", "GPUs", "Model files", "Headless browsers", "MCP servers",
+          "Cloud AI resources", "AI posture findings", "TotalAI models and MCP", "TotalAI findings", "AI container images",
+          "AI containers", "QIDs used", "Unclassified")
+
+
+def _slug(name: str) -> str:
+    return name.lower().replace(" ", "-")
+
+
+def csv_name(name: str) -> str:
+    return f"{TABLES.index(name) + 1:02d}-{_slug(name)}.csv"
+
+
+# any NN-<table>.csv this tool has written (also by older versions, whose numbers shifted): safe to replace
+CSV_NAME_RX = re.compile(r"^\d{2}-(?:" + "|".join(re.escape(_slug(n)) for n in TABLES) + r")\.csv$")
 
 
 # seen on AI assets but matched no AI pattern (model._unclassified): counted so new AI tools can be added to the catalogs
@@ -226,18 +254,21 @@ def _safe(v):
 
 
 def to_xlsx(tabs) -> bytes:
-    return xlsx.build(tabs)
+    return xlsx.build([x for x in tabs if _keep(x[0], x[2])])
 
 
 def csv_files(tabs):
-    """-> [(file name, CSV text)] one per sheet: UTF-8 with BOM (Excel opens it correctly), CRLF, formulas neutralised."""
+    """-> [(file name, CSV text)] one per non-empty sheet: UTF-8 with BOM (Excel opens it correctly), CRLF, formulas
+    neutralised. The NN- prefix is the table's fixed position in TABLES, so a file keeps its name across runs."""
     out = []
-    for i, (name, headers, rows) in enumerate(tabs, 1):
+    for name, headers, rows in tabs:
+        if not _keep(name, rows):
+            continue
         s = io.StringIO()
         w = csv.writer(s, lineterminator="\r\n")
         w.writerow(headers)
         w.writerows([_safe(x) for x in r] for r in rows)
-        out.append((f"{i:02d}-{name.lower().replace(' ', '-')}.csv", "\ufeff" + s.getvalue()))
+        out.append((csv_name(name), "\ufeff" + s.getvalue()))
     return out
 
 
