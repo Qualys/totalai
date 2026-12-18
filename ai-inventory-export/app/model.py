@@ -26,6 +26,21 @@ HERE = Path(__file__).resolve().parent
 ADJACENT = "AI-Adjacent Library"
 GPU_QID = 45649
 AI_GPU = hostinfo.AI_GPU
+# QIDs reported with the asset that do not on their own make it an AI asset (README "When is an asset an AI asset?"):
+# model files on disk. The MCP network probe (48288) counts only when its reply shows MCP (Confirmed / Likely).
+NOT_EVIDENCE_QIDS = {hostinfo.MODEL_FILES_QID, hostinfo.MODEL_PERMS_QID}
+
+
+def qid_is_evidence(d: dict) -> bool:
+    """Does this AI QID detection on its own make the asset an AI asset?"""
+    q = d.get("qid")
+    if q == GPU_QID:
+        return bool(hostinfo.has_ai_gpu(d.get("results") or ""))
+    if q in NOT_EVIDENCE_QIDS:
+        return False
+    if q == mcp_mod.NET_QID:  # a cut reply can hide the MCP answer: then it counts, as before 1.3.0
+        return bool(d.get("truncated")) or mcp_mod.probe_confidence(d) in ("Confirmed", "Likely")
+    return True
 
 
 def skey(s: dict) -> str:
@@ -294,6 +309,7 @@ def build(snap: dict) -> dict:
         core = [s for s in r.get("software") or [] if s.get("category") != ADJACENT]
         adjacent = len(r.get("software") or []) - len(core)
         real_qids = [d for d in r["detections"] if d["qid"] != GPU_QID]
+        evidence_qids = [d for d in real_qids if qid_is_evidence(d)]
         ai_gpu = any(d.get("aiGpu") for d in r["detections"])
         other_gpu = any(d["qid"] == GPU_QID and not d.get("aiGpu") for d in r["detections"])
         for c in r["components"]:
@@ -306,7 +322,7 @@ def build(snap: dict) -> dict:
             evidence.append("software")
         if ai_comps:
             evidence.append("components")
-        if real_qids:
+        if evidence_qids:
             evidence.append("qid")
         if r["processes"]:
             evidence.append("process")
@@ -331,7 +347,7 @@ def build(snap: dict) -> dict:
                         "maxQds": max([v.get("qds") or 0 for v in r["vulns"]] or [0])}
         r["evidence"] = evidence
         r["aiAsset"] = bool(evidence)
-        r["weakOnly"] = not evidence  # only adjacent libraries and/or a non-AI GPU
+        r["weakOnly"] = not evidence  # only adjacent libraries, a non-AI GPU, model files and/or a non-MCP probe reply
         assets.append(r)
     assets.sort(key=lambda r: (not r["aiAsset"], -(r.get("trurisk") or 0), str(r.get("name") or "")))
 
@@ -390,6 +406,10 @@ def build(snap: dict) -> dict:
         "_assetComponents": asset_components,
         "platform": snap.get("platform"), "collected": snap.get("finished") or snap.get("started"), "catalog": snap.get("catalog"),
         "sources": snap.get("sources") or {}, "cloudFailed": (data.get("cloud") or {}).get("failed") or [],
+        # per source: what failed inside a source that otherwise ran (items, pages, accounts), for the summary
+        "sourceFailures": {k: {"count": (x or {}).get("failedCount") or len((x or {}).get("failed") or []), "items": (x or {}).get("failed")}
+                           for k, x in data.items() if isinstance(x, dict) and x.get("failed")},
+        "notInCsamSearch": len((data.get("exposure") or {}).get("notInCsamSearch") or []),
         "summary": _summary(assets, cloud),
         "assets": assets,
         "software": software,

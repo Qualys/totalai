@@ -22,7 +22,7 @@ Exposure:
   external-unverified  public address, but no scan has reached this port on it (may be firewalled)
   internal             private address only
 """
-import html, ipaddress, json, re, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+import html, ipaddress, json, logging, re, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 
 PROCESS_QIDS = ("45517", "45551", "45565", "45594")
@@ -34,12 +34,30 @@ SCAN_TIME_QID, ROUTE_QID = "45038", "45006"          # Host Scan Time - Scanner,
 EVIDENCE_QIDS = ",".join(PROCESS_QIDS + CONTAINER_QIDS + LISTEN_QIDS + NET_OPEN_QIDS + HOST_HEADER_QIDS +
                          (SCAN_TIME_QID, ROUTE_QID))
 RANK = {"confirmed": 3, "likely": 2, "potential": 1, "": 0}
+MAX_PAGES = 10000                                    # hard stop for scroll paging
+warn = lambda msg: logging.getLogger("mcp_detect_to_scan").warning(msg)
 
 MCP_CMD = re.compile(r"@modelcontextprotocol/|\bmcp[-_]server|[-_]mcp\b|\bmcp[-_][\w.-]+|\w+_mcp:app|\bmcpserver\b|"
                      r"\bfastmcp\b|\bsupergateway\b|\bmcp-proxy\b|\bvulnmcp\b", re.I)
 NOT_SERVER = re.compile(r"^\s*(\S*[/\\])?(tee|tail|grep|less|cat|docker(-buildx|-proxy)?|containerd-shim\S*|"
                         r"cmd\.exe\s+/c\s+\S+\.cmd)\b", re.I)
-PORT_RX = re.compile(r"(?:--port[ =]|PORT=|--baseUrl[ =]\S*?:)(?:\$\{\w+:-)?(\d{2,5})\b")
+# Listen port in a command line, best first: --port, then an MCP-named variable (MCP_PORT=, FASTMCP_PORT=),
+# then PORT= / SERVER_PORT= / HTTP_PORT= ... - but never another service's port (DB_PORT=5432, REDIS_PORT=6379)
+_V = r"(?:\$\{\w+:-)?(\d{2,5})\b"
+_OTHER = (r"DB|DATABASE|PG|POSTGRES|POSTGRESQL|MYSQL|MARIADB|MSSQL|ORACLE|REDIS|MONGO|MONGODB|CASSANDRA|SMTP|MAIL|"
+          r"IMAP|POP3?|LDAP|AMQP|RABBITMQ|KAFKA|ZOOKEEPER|NATS|ES|ELASTIC|ELASTICSEARCH|OPENSEARCH|MEMCACHED?|"
+          r"METRICS|PROMETHEUS|STATSD|DEBUG|DEBUGGER|INSPECTOR|ADMIN|MANAGEMENT|HEALTH|GRPC|SSH|FTP|PROXY|DNS")
+PORT_FLAG = re.compile(r"--port[ =]" + _V)
+PORT_MCP = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z0-9_]*MCP[A-Za-z0-9]*_PORT=" + _V, re.I)
+PORT_RX = re.compile(r"(?:(?<![A-Za-z0-9_])(?!(?:" + _OTHER + r")_PORT=)(?:[A-Za-z][A-Za-z0-9]*_)?PORT=|"
+                     r"--baseUrl[ =]\S*?:)" + _V, re.I)
+
+
+def port_in(cmd):
+    """MCP listen port in a command line: --port, then MCP_PORT= / FASTMCP_PORT=, then PORT= / SERVER_PORT= /
+    --baseUrl (DB_PORT= and other services' ports never count). '' if none."""
+    m = PORT_FLAG.search(cmd) or PORT_MCP.search(cmd) or PORT_RX.search(cmd)
+    return m.group(1) if m else ""
 
 
 def _txt(d):
@@ -75,14 +93,14 @@ def parse_processes(text):
         cmd = re.sub(r"\^+", "", line).strip()
         if not MCP_CMD.search(cmd) or NOT_SERVER.search(cmd):
             continue
-        port = PORT_RX.search(cmd)
+        port = port_in(cmd)
         if not port:
             continue                                            # stdio / no listener -> not scannable
         bind = (re.search(r"--host[ =]([^\s'\"]+)", cmd) or [None, ""])[1]
         if bind in ("127.0.0.1", "localhost", "::1"):
             continue
         transport, path, known = transport_of(cmd)
-        e = out.setdefault(port.group(1), dict(server="", cmd=cmd[:300], transport=transport, path=path,
+        e = out.setdefault(port, dict(server="", cmd=cmd[:300], transport=transport, path=path,
                                                path_known=known))
         e["server"] = e["server"] or mcp_name(cmd)
         if known and not e["path_known"]:
@@ -261,8 +279,7 @@ def host_candidates(ev, csam_ports=frozenset()):
         if not is_mcp_container(c) or not c["status"].lower().startswith("up"):
             continue
         transport, path, known = transport_of(c["command"])
-        inner = PORT_RX.search(c["command"])
-        inner = inner.group(1) if inner else ""
+        inner = port_in(c["command"])
         if not c["pub"]:
             notes.append(f"container {c['name']} serves {','.join(c['unpub']) or '?'} only inside Docker "
                          f"(not published on the host)")
@@ -303,8 +320,19 @@ def host_candidates(ev, csam_ports=frozenset()):
     return out, notes
 
 
+def is_public_ip(addr):
+    """Globally routable IP (not private, loopback, link-local, CGNAT, reserved). Host names -> False."""
+    try:
+        ip = ipaddress.ip_address((addr or "").strip())
+    except ValueError:
+        return False
+    return ip.is_global and not ip.is_multicast
+
+
 def exposure(host, port, reached):
     pub = {x.lower() for x in (host.get("public_dns"), host.get("public_ip")) if x}
+    if not pub and is_public_ip(host.get("ip")):      # no cloud metadata, but the host's own address is public
+        pub = {x.lower() for x in (host.get("ip"), host.get("dns")) if x}
     if not pub:
         return "internal"
     return "external" if any((a, port) in reached for a in pub) else "external-unverified"
@@ -321,11 +349,14 @@ def csam_assets(gw, tok, asset_ids, search, state_fn=None):
                         page_size=50, what="CSAM ports/state"):
             ops = [p for p in ((a.get("openPortListData") or {}).get("openPort") or [])
                    if str(p.get("protocol")).upper() == "TCP"]
-            state, pip, pdns = "", "", ""
-            for prov in (a.get("cloudProvider") or {}).values():
+            state, pip, pdns, cloud = "", "", "", ""
+            cp = a.get("cloudProvider") or {}
+            for pname, prov in (cp.items() if isinstance(cp, dict) else []):
                 for svc in (prov or {}).values() if isinstance(prov, dict) else []:
                     if isinstance(svc, dict):
-                        state = state or str(svc.get("instanceState") or svc.get("state") or svc.get("powerState") or "")
+                        st_ = str(svc.get("instanceState") or svc.get("state") or svc.get("powerState") or "")
+                        if st_ and not state:
+                            state, cloud = st_, str(pname).upper()
                         pip = pip or svc.get("publicIpAddress") or ""
                         pdns = pdns or svc.get("publicDNS") or ""
             st = state_fn(a) if state_fn else {}
@@ -333,6 +364,7 @@ def csam_assets(gw, tok, asset_ids, search, state_fn=None):
                 open_ports={str(p.get("port")) for p in ops},
                 port_seen={str(p.get("port")): p.get("lastUpdated") or "" for p in ops},
                 instance_state=(state or st.get("instance_state") or "").upper(), public_ip=pip, public_dns=pdns,
+                cloud_provider=cloud or st.get("provider", ""),
                 agent_last_checked_in=st.get("agent_last_checked_in", ""),
                 agent_last_activity=st.get("agent_last_activity", ""),
                 inventory_last_updated=st.get("inventory_last_updated", ""),
@@ -371,7 +403,7 @@ def pick_appliance(host, apps):
         ip = ipaddress.ip_address(host.get("ip") or "")
     except ValueError:
         ip = None
-    online = [a for a in apps if a["online"]]
+    online = sorted((a for a in apps if a["online"]), key=lambda a: not a.get("id"))   # TotalAI-launchable first
     if ip:
         for a in online:
             if any(ip in n for n in a["nets"]):
@@ -518,8 +550,8 @@ def tas_appliances(gw, tok, call):
     """TotalAI / TotalAppSec scanner appliances - the IDs TotalAI scan/launch expects in selectedScannerAppliance
     (the VM API /api/2.0/fo/appliance/ IDs are different and are rejected with 404).
     POST {gateway}/tas/rest/appliance/1.0/search {"filter": {}} -> [dict(tas_id, name, connected, lan_ip, version)]"""
-    out, scroll = [], None
-    while True:
+    out, scroll, seen = [], None, set()
+    for _ in range(MAX_PAGES):
         body = {"filter": {}, "size": 1000,
                 "fields": "id,name,type,connectivityStatus,version,lanIpAddress,lastConnectedDate,tags"}
         if scroll:
@@ -532,8 +564,20 @@ def tas_appliances(gw, tok, call):
                             tags=[dict(id=str(t.get("id")), name=t.get("name") or "") for t in a.get("tags") or []
                                   if t.get("id")]))
         scroll = d.get("scrollInfo")
-        if not scroll or not d.get("content"):
+        if not scroll or not d.get("content") or not _scroll_new(scroll, d["content"], seen, "TotalAI appliance list"):
             return out
+    warn(f"TotalAI appliance list: stopped after {MAX_PAGES} pages")
+    return out
+
+
+def _scroll_new(scroll, items, seen, what):
+    """False (and a warning) when the API repeats a scroll token with the same page - paging would loop."""
+    k = json.dumps([scroll, [str(x.get("id")) for x in items if isinstance(x, dict)]], sort_keys=True, default=str)
+    if k in seen:
+        warn(f"{what}: the API repeated its scroll token - stopped paging (results may be incomplete)")
+        return False
+    seen.add(k)
+    return True
 
 
 def merge_appliances(vm_apps, tas_apps):
@@ -565,8 +609,8 @@ def merge_appliances(vm_apps, tas_apps):
 def totalai_scanner_ids(gw, tok, call):
     """Fallback when the /tas appliance list is not available: appliances TotalAI already knows, taken from
     MCP / model assets whose default scanner was set in the TotalAI UI -> [dict(tas_id, name, connected=None)]"""
-    out, seen, scroll = [], set(), None
-    while True:
+    out, seen, scroll, pages = [], set(), None, set()
+    for _ in range(MAX_PAGES):
         body = {"filter": {"assetQql": "asset.type: MCP"}, "size": 200, "fields": "id,defaultScanner"}
         if scroll:
             body["scrollInfo"] = scroll
@@ -578,8 +622,10 @@ def totalai_scanner_ids(gw, tok, call):
                 out.append(dict(tas_id=str(sc["id"]), name=sc["name"], connected=None, lan_ip="", version="",
                                 tags=[]))
         scroll = d.get("scrollInfo")
-        if not scroll or not d.get("content"):
+        if not scroll or not d.get("content") or not _scroll_new(scroll, d["content"], pages, "TotalAI asset scanners"):
             return out
+    warn(f"TotalAI asset scanners: stopped after {MAX_PAGES} pages")
+    return out
 
 
 def resolve_scanner(p, known):

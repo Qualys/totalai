@@ -17,15 +17,42 @@ folder on the machine you run it from.
 - Python 3.9 or later on macOS, Linux or Windows. Standard library only, nothing to install.
 - HTTPS access from that machine to your platform's `qualysapi.<...>` and `gateway.<...>` URLs. `HTTPS_PROXY` is
   honoured if you need a proxy.
-- A Qualys user or OAuth client with API access. Read-only is enough. It needs these modules:
+- A Qualys user or OAuth client with API access. Read-only is enough: see [Qualys permissions](#qualys-permissions).
 
-| Module | Used for | If you don't have it |
-|---|---|---|
-| CSAM (Asset Inventory) | AI assets, software components, open ports | Required |
-| VMDR | AI detection QIDs, running AI, extensions, AI vulnerabilities | Required |
-| TotalCloud | Cloud AI resources and AI posture | Those files are empty, the rest are written |
-| TotalAI | Models, MCP servers, scan findings | Those files are empty, the rest are written |
-| Container Security | AI images and containers | Those files are empty, the rest are written |
+### Qualys permissions
+
+The tool only reads. It never creates, changes or deletes anything in Qualys, so give it a **read-only** user.
+
+**The account**
+
+- **API access.** Manager users have it. For any other user, a Manager enables it once: Administration >
+  Users > Roles and Scopes > **API Access**, and in VMDR the user role's **API** checkbox.
+- **No SSO.** The Qualys APIs don't accept single sign-on logins: use a user that signs in with a password, or an
+  OAuth client.
+- **OAuth client** (instead of a user name and password): use a **user-level** client from Administration > Auth
+  ID Client Management; it gets that user's modules and scope. Qualys documents that subscription-level clients are
+  not supported by the CSAM APIs, which this tool needs.
+- **Scope.** The tool sees only the assets, cloud accounts and images in the user's scope (asset groups, tags,
+  connectors). A user limited to some tags gets an inventory of those tags only.
+
+**The modules**
+
+| Module | Permission (as Qualys names it) | APIs it allows | If missing |
+|---|---|---|---|
+| CSAM (Asset Inventory) | Module access + **API Access** | `/rest/2.0/search/am/asset`, `/rest/2.0/am/asset/component` | Required: the asset, software and component files depend on it |
+| VMDR | Module access + user role **API** checkbox (a Reader is enough) | `/api/4.0/fo/asset/host/vm/detection/` | Required: the asset, software and component files depend on it |
+| TotalCloud | A role that can read the inventory, and **Policy, Control and Exception Access** (`CLOUDVIEW.POLICY.CONTROL.ACCESS`) for posture. The **TotalCloud Policy Reader** role covers posture | `/cloudview-api/rest/v1/resourceTypes`, `/cloudview-api/rest/v2/resource/...`, `/cloudview-api/rest/v1/controls/metadata/list`, `/cloudview-api/rest/v1/{cloud}/evaluations/...` | `cloud` / `posture` are `error` or empty; the rest are written |
+| TotalAI | **TotalAI UI Access** (the **TA Reader** role is enough) | `/tai/api/1.1/asset/search`, `/tai/api/1.0/detection/search` | `totalai` is `error` (no access) or a `Note:` (not in the subscription); the rest are written |
+| Container Security | Module access + Container Security API access, with read access to images and containers | `/csapi/v1.3/images`, `/csapi/v1.3/images/{sha}/software`, `/csapi/v1.3/containers` | `containers` is `error` or a `Note:`; the rest are written |
+
+A missing permission shows as HTTP 401 or 403 for that source in `01-summary.csv`, and the run exits 1. A module the
+subscription doesn't have at all (HTTP 404) is only a `Note:`.
+
+Qualys permission names come from the Qualys documentation:
+[TotalAI roles](https://docs.qualys.com/en/admin/portal/latest/default_roles_and_permissions/total_ai.htm),
+[TotalCloud scope-based access](https://docs.qualys.com/en/cloudview/latest/users/scope_based_access.htm),
+[CSAM API authentication](https://docs.qualys.com/en/csam/api/get_started/API_Authentication.htm),
+[Container Security APIs](https://docs.qualys.com/en/cs/api/).
 
 Nothing else is needed: no database or local copy of the KnowledgeBase. The lists of AI QIDs the tool looks for ship
 with it (see [Good to know](#good-to-know)).
@@ -93,38 +120,41 @@ to about half an hour depending on the size of the subscription. At the end it p
 | Exit code | Meaning |
 |---|---|
 | `0` | All sources read |
-| `1` | One or more sources failed, usually a module that isn't in the subscription. The files are still written and `01-summary.csv` shows the status of each source |
-| `2` | The run could not start, for example missing credentials or a mistake in the config file |
+| `1` | One or more sources failed (for example wrong credentials or no access to a module) or are partial (some items, pages or accounts could not be read). The files are still written and `01-summary.csv` shows the status of each source and a `Partial:` row with what failed. A module that isn't in the subscription at all (HTTP 404) is not a failure: it gets a `Note:` row instead |
+| `2` | The run could not start (for example missing credentials, a mistake in the config file or a non-https `api_url`), or the output could not be written |
 
 ## Output
 
 One CSV file per table, UTF-8 with a byte order mark so Excel opens it correctly. Every detail file starts with the
 same Asset, Address and Asset ID columns, so you can filter to one asset or join back to `02-assets.csv`. Tables with
-no rows are left out.
+no rows are left out. Each table always has the same number, so a file keeps its name from run to run (for example
+`18-ai-container-images.csv`) even when other tables are empty. When you write into a folder that already holds an
+earlier export, this tool's old `NN-<table>.csv` files that the new run has no rows for are removed; nothing else in the
+folder is touched.
 
 | File | One row per | Columns |
 |---|---|---|
-| `01-summary.csv` | Count | Platform, collection time, time window, every count, the AI QID list used, status of each source |
+| `01-summary.csv` | Count | Platform, collection time, time window, every count, the AI QID list used, status of each source (`ok`, `partial` or `error`), `Note:` rows for a module that isn't in the subscription, `Partial:` rows with the number and first few items that failed in a source, and the number of AI assets whose open ports could not be read (not in the CSAM search) |
 | `02-assets.csv` | AI asset | Asset, Address, Asset ID, DNS, OS, Type, Cloud, Account, Region, Instance ID, Public IP, Cloud Agent, Last seen, TruRisk, Criticality, AI evidence, AI software, AI components, Running AI, AI extensions, Qualys Secure Plugin, AI QIDs, AI GPUs, Model files, Headless browsers, Listening AI services, AI vulnerabilities, Critical AI vulnerabilities, Tags |
-| `asset-software` | Software on an asset | Product, Publisher, Version, Category, AI or adjacent, Lifecycle, End of life, Install path, Last updated |
-| `asset-components` | AI component on an asset | Component, Version, Technology, AI family, AI component, Inside software, Path, Last found |
-| `running-ai` | AI process or container | Product, Group, Kind, Executable, Command line, User, PID, Started |
-| `ai-extensions` | Extension or plugin | Product, Category, Browser / IDE, Kind, Name as reported, Extension ID, Version, User, QID, Last found |
-| `ai-qid-detections` | AI QID on an asset | QID, Title, Category, First found, Last found, Result |
-| `ai-vulnerabilities` | Vulnerability on an asset | QID, Title, Severity, QDS, Status, AI product, CVEs, First found, Last found, Times found |
-| `listening-ai-services` | Port | Port, Protocol, Service, Confidence, Process, Seen on network, Sources, First found, Last updated |
-| `gpus` | GPU | GPU, Vendor, AI accelerator, Driver, Memory |
-| `model-files` | Model file | File, Format, Path, Size (bytes), Permissions, Insecure permissions, Last found |
-| `headless-browsers` | Headless browser use | Browser, Version, QID, Last found |
-| `mcp-servers` | MCP server | Name, Confidence, Type, Asset, Address, Cloud, Ports, Transports, Seen as, Versions, Paths, Commands, URLs, Last found |
-| `cloud-ai-resources` | Cloud resource | Cloud, Resource type, Name, Resource ID, Account, Account alias, Region, Failing AI controls, Posture, First seen, Last updated |
-| `ai-posture-findings` | Control on a resource | CID, Control, Criticality, Result, Cloud, Service, Account, Region, Resource type, Resource, Resource ID, Evaluated, Remediation |
-| `totalai-models-and-mcp` | TotalAI model or MCP server | Name, Type, Runtime, Model ID, Endpoint, Region, Status, Location, Asset, Last scan, Findings, Failing findings, Passing findings, Jailbreaks, Created |
-| `totalai-findings` | TotalAI finding | QID, Name, Attack, Severity, Result, Jailbreak, Fail %, Categories, OWASP, Model, Model type, Runtime, Last tested |
-| `ai-container-images` | Image | Repository, Image ID, SHA, AI found, Found by, AI packages, Vulnerabilities, Severity 4-5, Risk score, Containers, Running, Last scanned |
-| `ai-containers` | Container | Name, Container ID, State, Image, AI found, Host, IP, Cluster, Namespace, Pod, Root, Vulnerabilities, Severity 4-5, State changed |
-| `unclassified` | Name seen on AI assets that matched no AI pattern | Kind (process / extension / component), Name, Detail, AI assets, Instances, Looks AI-related |
-| `qids-used` | QID | QID, Title, Category, Used for, Group / product, KB category, Detection, Severity, Type, Published, AI assets, Note |
+| `03-asset-software.csv` | Software on an asset | Product, Publisher, Version, Category, AI or adjacent, Lifecycle, End of life, Install path, Last updated |
+| `04-asset-components.csv` | AI component on an asset | Component, Version, Technology, AI family, AI component, Inside software, Path, Last found |
+| `05-running-ai.csv` | AI process or container | Product, Group, Kind, Executable, Command line, User, PID, Started |
+| `06-ai-extensions.csv` | Extension or plugin | Product, Category, Browser / IDE, Kind, Name as reported, Extension ID, Version, User, QID, Last found |
+| `07-ai-qid-detections.csv` | AI QID on an asset | QID, Title, Category, First found, Last found, Result |
+| `08-ai-vulnerabilities.csv` | Vulnerability on an asset | QID, Title, Severity, QDS, Status, AI product, CVEs, First found, Last found, Times found |
+| `09-listening-ai-services.csv` | Port | Port, Protocol, Service, Confidence, Process, Seen on network, Sources, First found, Last updated |
+| `10-gpus.csv` | GPU | GPU, Vendor, AI accelerator, Driver, Memory |
+| `11-model-files.csv` | Model file | File, Format, Path, Size (bytes), Permissions, Insecure permissions, Last found |
+| `12-headless-browsers.csv` | Headless browser use | Browser, Version, QID, Last found |
+| `13-mcp-servers.csv` | MCP server | Name, Confidence, Type, Asset, Address, Cloud, Ports, Transports, Seen as, Versions, Paths, Commands, URLs, Last found |
+| `14-cloud-ai-resources.csv` | Cloud resource | Cloud, Resource type, Name, Resource ID, Account, Account alias, Region, Failing AI controls, Posture, First seen, Last updated |
+| `15-ai-posture-findings.csv` | Control on a resource | CID, Control, Criticality, Result, Cloud, Service, Account, Region, Resource type, Resource, Resource ID, Evaluated, Remediation |
+| `16-totalai-models-and-mcp.csv` | TotalAI model or MCP server | Name, Type, Runtime, Model ID, Endpoint, Region, Status, Location, Asset, Last scan, Findings, Failing findings, Passing findings, Jailbreaks, Created |
+| `17-totalai-findings.csv` | TotalAI finding | QID, Name, Attack, Severity, Result, Jailbreak, Fail %, Categories, OWASP, Model, Model type, Runtime, Last tested |
+| `18-ai-container-images.csv` | Image | Repository, Image ID, SHA, AI found, Found by, AI packages, Vulnerabilities, Severity 4-5, Risk score, Containers, Running, Last scanned |
+| `19-ai-containers.csv` | Container | Name, Container ID, State, Image, AI found, Host, IP, Cluster, Namespace, Pod, Root, Vulnerabilities, Severity 4-5, State changed |
+| `20-qids-used.csv` | QID | QID, Title, Category, Used for, Group / product, KB category, Detection, Severity, Type, Published, AI assets, Note |
+| `21-unclassified.csv` | Name seen on AI assets that matched no AI pattern | Kind (process / extension / component), Name, Detail, AI assets, Instances, Looks AI-related |
 
 A cell that starts with `=`, `+`, `-` or `@` gets a leading `'` so a spreadsheet doesn't run it as a formula.
 
@@ -146,8 +176,11 @@ described in [OUTPUT-FORMATS.md](OUTPUT-FORMATS.md).
 When it has at least one of: AI software installed, an AI software component (package), one of the AI detection QIDs,
 an AI process or container running, an AI browser extension or IDE plugin, or an AI accelerator GPU (NVIDIA
 datacenter, AMD Instinct, Gaudi, Inferentia, Trainium). Assets with only weak signals, such as data science libraries
-or a non-AI GPU, are counted in the summary but not listed. Listening AI services, vulnerabilities, model files, cloud,
-TotalAI and Container Security data are reported with the asset but don't on their own make it an AI asset.
+or a non-AI GPU, are counted in the summary but not listed. Listening AI services, vulnerabilities, model files (QIDs
+45680 and 45682), cloud, TotalAI and Container Security data are reported with the asset but don't on their own make it
+an AI asset. The MCP network probe QID 48288 counts only when the reply shows an MCP server (Confirmed or Likely in
+`13-mcp-servers.csv`); a reply that is not MCP is still listed there as Unverified or Not MCP. The MCP Inspector (48301)
+and MCP info (6330148) QIDs show as Likely MCP.
 
 ### The AI QID lists are fixed per version
 
@@ -159,7 +192,7 @@ which list was used.
 ### Unclassified names
 
 Processes, containers, extensions and software components on AI assets that don't match any AI pattern are counted
-by name in `unclassified.csv`: the 200 most common names of each kind, plus every name that looks AI-related. It's
+by name in `21-unclassified.csv`: the 200 most common names of each kind, plus every name that looks AI-related. It's
 the quickest way to spot an AI tool the lists don't know yet. Only names are kept, never command lines or paths. Set
 `json_unclassified = true` to add the same lists to `ai-assets.json`.
 
@@ -171,19 +204,32 @@ environment variables and `.env`.
 | Config key | Option | Default | What it does |
 |---|---|---|---|
 | `folder` | `--out DIR` | `./ai-inventory-<platform>-<time>` | Output folder |
-| `zip` | `--zip` | false | Also write `<folder>.zip` |
-| `aibom` | `--aibom` | false | Also write `ai-bom.cdx.json` |
-| `json` | `--json` | false | Also write `ai-assets.json` |
+| `zip` | `--zip` | false | Also write `<folder>.zip`, with only the files this run wrote |
+| `aibom` | `--aibom` / `--no-aibom` | false | Also write `ai-bom.cdx.json` (`--no-aibom` overrides the config file) |
+| `json` | `--json` / `--no-json` | false | Also write `ai-assets.json` (`--no-json` overrides the config file) |
 | `json_unclassified` | `--json-unclassified` | false | Add the unclassified lists to `ai-assets.json` |
 | `window_days` | `--window DAYS` | 0 (all) | Only assets seen in the last DAYS days |
 | `all_components` | `--all-components` | false | List every software component on AI assets, not only AI ones |
 | `save_snapshot` | `--save-snapshot` | false | Keep the raw collected data as `snapshot.json` |
 | | `--snapshot FILE` | | Export a saved `snapshot.json` again, without calling Qualys |
-| | `--config FILE` | `./ai-inventory.conf` | Another config file (or set `AI_INVENTORY_CONFIG`) |
+| | `--config FILE` | `./ai-inventory.conf`, else `ai-inventory.conf` next to `ai_inventory_export.py` | Another config file (or set `AI_INVENTORY_CONFIG`) |
 | | `--pod PLATFORM` | | Override the platform |
 
-Credentials can also come from `QUALYS_POD`, `QUALYS_CLIENT_ID` / `QUALYS_CLIENT_SECRET` (or `QUALYS_USER` /
-`QUALYS_PASS`) in the environment or in a `.env` file (see `.env.example`).
+Credentials can also come from environment variables, or the same names in a `.env` file (see `.env.example`).
+Precedence: command line > config file > environment > `.env`.
+
+| Variable | Also accepted | Meaning |
+|---|---|---|
+| `QUALYS_POD` | `QUALYS_PLATFORM` | Platform: us01 ... ksa01 (`US2`, `qg2`, `ca1` work too) |
+| `QUALYS_CLIENT_ID` / `QUALYS_CLIENT_SECRET` | | OAuth client |
+| `QUALYS_USER` / `QUALYS_PASS` | `QUALYS_USERNAME` / `QUALYS_PASSWORD` | Or a user name and password |
+| `QUALYS_API_URL` / `QUALYS_GATEWAY_URL` | `QUALYS_API_BASE` / `QUALYS_GATEWAY` | Private platform URLs (https only). Without `QUALYS_POD`, one URL of a known platform is enough |
+| `ENV_FILE` | | Another `.env` file |
+| `AI_INVENTORY_CONFIG` | | Another config file |
+
+```bash
+QUALYS_USER=your_api_user QUALYS_PASS='your_password' QUALYS_POD=ca01 python3 ai_inventory_export.py --zip
+```
 
 ### Scheduling
 
@@ -215,7 +261,10 @@ All reads. Paths are relative to your platform's gateway URL or VM API URL.
 | totalai | `POST /tai/api/1.1/asset/search`, `POST /tai/api/1.0/detection/search` | Models, MCP servers, scan findings |
 | containers | `GET /csapi/v1.3/images`, `/images/{sha}/software`, `/containers` | AI images and the containers running them |
 
-HTTP 429, 502, 503 and 504 are retried with back-off. If a source fails, the others still run.
+HTTP 502, 503 and 504 are retried with back-off. HTTP 429 (rate limited) is retried up to 4 more times, waiting as long
+as the `Retry-After` header says, or 5, 10, 20 and 40 seconds (never more than 60). If a source fails, the others still
+run; if one item, page or account inside a source fails, the rest of that source is still read and the source is marked
+`partial`.
 
 ## Troubleshooting
 
@@ -226,7 +275,9 @@ HTTP 429, 502, 503 and 504 are retried with back-off. If a source fails, the oth
 | `WARNING: ... readable by other users` | `chmod 600 ai-inventory.conf` |
 | HTTP 401 at login | Wrong platform or credentials |
 | `Cannot reach ...` | No route to the Qualys URLs. Check the firewall or set `HTTPS_PROXY` |
-| `these sources failed` (exit 1) | The module isn't in the subscription or the user doesn't have it. Everything else is written; see `01-summary.csv` |
+| `these sources failed or are partial` (exit 1) | The user has no access to the module, or some items failed. Everything else is written; see the `Data source` and `Partial:` rows in `01-summary.csv` |
+| `ERROR: --out ... is the tool's own folder` | Choose another output folder. The current folder is refused too when it holds `ai-inventory.conf` or `.env` |
+| `ERROR: writing the output ... failed` (exit 2) | The output folder could not be written (permissions, disk full, a file in the way) |
 | A file is missing | Tables with no rows are left out |
 | Counts differ from the Qualys console | Use `window_days` to match the console's time filter. Cloud posture can lag the inventory by a few hours |
 
@@ -236,8 +287,13 @@ HTTP 429, 502, 503 and 504 are retried with back-off. If a source fails, the oth
   variables, are used only to call the Qualys API, and are never written to the output or the log. Keep the config
   file at `chmod 600`; the tool warns you if other users can read it.
 - Read-only: no create, update or delete calls to Qualys.
-- Process names are kept, but the unclassified lists never hold command lines or paths. The `running-ai` file does
-  show the command line of AI processes, as Qualys reports it.
+- Process names are kept, but the unclassified lists never hold command lines or paths. The command line of AI
+  processes, as Qualys reports it, is in `05-running-ai.csv`, the `Commands` column of `13-mcp-servers.csv`, the AI-BOM
+  (`qualys:process` properties) and `ai-assets.json` (`commands` on running process findings). Command lines can hold secrets (API
+  keys or tokens passed as arguments): review them before sharing these files.
+- Credentials are only sent to the Qualys URLs over https. They are never forwarded when Qualys redirects to another
+  host, and `api_url` / `gateway_url` must start with `https://`.
+- `--zip` packs only the files the run wrote, never other files in the output folder.
 - The output is inventory data (host names, IPs, cloud accounts). Store and share it like any other inventory export.
 
 ## Version
@@ -249,4 +305,4 @@ HTTP 429, 502, 503 and 504 are retried with back-off. If a source fails, the oth
 
 Yash Jhunjhunwala (Lead SME, Cloud Security)
 Project: ai-inventory-export
-Last updated: December 2026
+Last updated: 15 December 2026

@@ -53,6 +53,27 @@ QUALYS_PASS=your_password
 QUALYS_POD=us02         # your platform: us01 us02 us03 us04 eu01 eu02 in01 ca01
 ```
 
+Comments after a value (`  # ...`) are ignored; quote a value that itself contains ` #`.
+
+**Or use environment variables** (no `.env` needed; they win over `.env`):
+
+| Variable | Also accepted | Meaning |
+|---|---|---|
+| `QUALYS_USER` | `QUALYS_USERNAME` | API user |
+| `QUALYS_PASS` | `QUALYS_PASSWORD` | Password |
+| `QUALYS_POD` | `QUALYS_PLATFORM` | Platform: us01 us02 us03 us04 eu01 eu02 in01 ca01 ... |
+| `QUALYS_API_URL` | `QUALYS_API_BASE` | VM API URL, for a private platform (with `QUALYS_GATEWAY_URL`) |
+| `QUALYS_GATEWAY_URL` | `QUALYS_GATEWAY` | Gateway URL, for a private platform (with `QUALYS_API_URL`) |
+| `ENV_FILE` | | Another credentials file for `run.sh` |
+| `MCP_BEARER_TOKEN`, `MCP_API_KEY`, `MCP_USERNAME`, `MCP_PASSWORD` | | Auth for the MCP servers, used only by `apply --auth-type` |
+
+```bash
+export QUALYS_USER=your_api_user QUALYS_PASS='your_password' QUALYS_POD=us02
+./run.sh check
+```
+
+Without `QUALYS_POD`, a known platform's API or gateway URL is enough: the platform is worked out from it.
+
 Not sure of your platform? See https://www.qualys.com/platform-identification/.
 
 ### 2. check: test access (read-only, about a minute)
@@ -158,12 +179,18 @@ with that row's scanner. It then writes the results into the same CSV:
 - **IDs and status:** `totalai_asset_id`, `totalai_scan_id`, `scan_status`, `totalai_scanner`.
 - **Errors:** `error` and `warning`.
 
-Running `apply` again is safe. Rows already done are set to `skip` and keep their IDs. If `apply` is interrupted,
-the CSV still records what was created.
+Running `apply` again is safe. Rows already done are set to `skip` and keep their IDs. `FAILED` rows keep their
+action and error, so the next `apply` retries them (a row whose asset was created but whose scan failed becomes
+`rescan`). If `apply` is interrupted, the CSV still records what was created.
 
 Before any write to TotalAI, `apply` re-checks every row:
 - an unknown appliance or tag, or a missing scanner → `skip`, with the reason in `warning`;
-- an MCP server already in TotalAI with `action` set to `create` → `skip` (set `rescan` to scan it).
+- an MCP server already in TotalAI with `action` set to `create` → `skip` (set `rescan` to scan it);
+- two rows with the same URL → the second is `skip` (one asset per URL);
+- a `rescan` row whose URL is not found but has a `totalai_asset_id` → rescanned by that ID.
+
+With `--auth-type`, the same credential is set on every asset created in that run. When more than one asset will be
+created, `apply` lists them and warns first; set `action` to `skip` on servers that use a different credential.
 
 ### 6. status: follow the scans
 
@@ -210,8 +237,8 @@ Each `plan` writes a new CSV, so earlier runs are kept.
 
 | Message | Fix |
 |---|---|
-| `no credentials` / `Set QUALYS_USER and QUALYS_PASS` | Create `.env` from `.env.example` |
-| `needs --pod` | Set `QUALYS_POD` in `.env`, or add `--pod us02` |
+| `no credentials` / `Set QUALYS_USER and QUALYS_PASS` | Create `.env` from `.env.example`, or export `QUALYS_USER` / `QUALYS_PASS` |
+| `needs --pod` | Set `QUALYS_POD` in `.env` or the environment, or add `--pod us02` |
 | `HTTP 401 - wrong username/password, or no API access` | Check the credentials and that the user has API access |
 | `HTTP 403 - this user has no access to it` | The user lacks that module or permission: see REQUIREMENTS.md |
 | `cannot reach …` | Network / proxy: see REQUIREMENTS.md → Network |

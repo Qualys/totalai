@@ -95,6 +95,17 @@ VERDICT = {"handshake": "Confirmed", "auth": "Likely", "jsonrpc": "Likely", "sel
            "weak": "Unverified", "echo": "Not MCP"}
 
 
+def probe_port(d: dict):
+    """The port a QID 48288 detection is about (from its result text, else the detection port)."""
+    m = re.search(r"detected on (\d+) port", d.get("results") or "")
+    return int(m.group(1)) if m else (int(d["port"]) if str(d.get("port") or "").isdigit() else None)
+
+
+def probe_confidence(d: dict) -> str:
+    """Confirmed / Likely / Unverified / Not MCP for one QID 48288 detection."""
+    return VERDICT[classify_probe(d.get("results") or "", probe_port(d))["verdict"]]
+
+
 def mcp_name(cmd: str) -> str:
     for rx in (r"(@modelcontextprotocol/server-[\w.-]+)", r"\b(mcp-server-[\w.-]+)", r"\b([\w.-]+-mcp)\b",
                r"\b(\w+_mcp):app", r"\b(mcpserver):app", r"supergateway\S*\s+--stdio\s+['\"^]*([\w@/.-]+)"):
@@ -272,8 +283,7 @@ def build(assets: list, components_by_asset: dict) -> list:
         for d in a.get("detections") or []:
             if d["qid"] != NET_QID:
                 continue
-            m = re.search(r"detected on (\d+) port", d.get("results") or "")
-            port = int(m.group(1)) if m else (int(d["port"]) if str(d.get("port") or "").isdigit() else None)
+            port = probe_port(d)
             pr = classify_probe(d.get("results") or "", port)
             conf = VERDICT[pr["verdict"]]
             hit = next((r for r in mine if port and port in r["ports"]), None)
@@ -301,6 +311,7 @@ def build(assets: list, components_by_asset: dict) -> list:
                 r = row(a, "MCP Inspector" if d["qid"] == 48301 else d.get("title") or f"QID {d['qid']}", generic=True)
                 r["kinds"].add("qid")
                 r["qids"].add(d["qid"])
+                r["rank"] = max(r["rank"], 2)  # Qualys detected an MCP tool / endpoint remotely: Likely
                 seen(r, d.get("lastFound"))
 
     # a generic "MCP SDK" row adds nothing when the same asset already has a named server from the same evidence

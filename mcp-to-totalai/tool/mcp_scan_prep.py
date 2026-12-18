@@ -47,7 +47,7 @@ Usage:
   python3 mcp_scan_prep.py --env-file .env --totalai --save-xml raw/ -o out.xlsx
   python3 mcp_scan_prep.py --from-xml raw/*.xml -o out.csv          # offline
 """
-import argparse, base64, csv, html, json, os, re, sys, time
+import argparse, base64, csv, html, http.client, json, os, re, socket, sys, time
 import urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 
@@ -80,6 +80,8 @@ ACTION = {
     "sdk_only": "Signal only - MCP library installed, no server seen",
 }
 UA = "mcp_scan_prep/2.0"
+# network hiccups worth a retry (HTTPError is handled separately, before these)
+RETRYABLE = (urllib.error.URLError, TimeoutError, socket.timeout, http.client.IncompleteRead, ConnectionResetError)
 log = lambda *a: print(*a, file=sys.stderr, flush=True)
 
 # ================================================================ HTTP
@@ -99,10 +101,11 @@ def _open(req, timeout, what, retries=4):
                 time.sleep(wait)
                 continue
             sys.exit(f"{what}: HTTP {e.code}\n{body}")
-        except urllib.error.URLError as e:
+        except RETRYABLE as e:
+            why = getattr(e, "reason", None) or type(e).__name__
             if attempt < retries:
-                log(f"  {what}: {e.reason}, retrying"); time.sleep(15); continue
-            sys.exit(f"{what}: {e.reason}")
+                log(f"  {what}: {why}, retrying"); time.sleep(15); continue
+            sys.exit(f"{what}: {why}")
 
 def vm_detections(api, auth, params, what, save_dir=None):
     """Call the VM host detection API, following WARNING/URL pagination."""
@@ -453,13 +456,21 @@ def summarize(rows, tai_only):
     return lines
 
 # ================================================================ main
+def env_value(v):
+    """.env value: 'quoted' / "quoted" -> the text inside the quotes; unquoted -> up to a ' #' comment."""
+    v = v.strip()
+    if v[:1] in ("'", '"'):
+        end = v.find(v[0], 1)
+        return v[1:end] if end > 0 else v[1:]
+    return re.split(r"\s+#", v, maxsplit=1)[0].strip()
+
 def load_env(path):
     with open(path, encoding="utf-8-sig") as f:          # -sig: a BOM (Windows Notepad) would hide the first key
         lines = f.read().splitlines()
     for line in lines:
         m = re.match(r"\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(.*?)\s*$", line)
         if m and not line.lstrip().startswith("#"):
-            os.environ.setdefault(m.group(1), m.group(2).strip("'\""))
+            os.environ.setdefault(m.group(1), env_value(m.group(2)))
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
