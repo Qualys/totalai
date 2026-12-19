@@ -1,12 +1,54 @@
-# Credentials and run output never go in git
+# Repository-wide rules. Each tool folder has its own .gitignore for its config and output files.
+
+# Secrets and credentials: never commit. Commit an *.example copy instead.
 .env
 *.env
+.env.*
 !.env.example
-out/
+!*.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+!credentials*.example.json
+
+# Terraform: state, plans, provider cache and real variable files
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node
+node_modules/
+*.tsbuildinfo
+
+# Logs and run output
+*.log
+out/
+
+# OS and editors
 .DS_Store
-ai-inventory.conf
-ai-inventory-export/ai-inventory-*/
-ai-inventory-export/ai-inventory-*.zip
-ai-inventory-export/snapshot.json
+Thumbs.db
+.idea/
+.vscode/
+*.swp

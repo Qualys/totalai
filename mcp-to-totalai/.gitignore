@@ -1,0 +1,5 @@
+# Credentials: copy .env.example to .env. Never commit .env.
+.env
+
+# Run output: plan CSVs, run logs, saved API responses (contain your environment's hosts)
+out/
