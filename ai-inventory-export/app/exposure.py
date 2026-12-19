@@ -160,7 +160,7 @@ def collect_exposure(q: Qualys, progress, asset_ids: list, hints: dict | None = 
 
 
 # ── Vulnerabilities on AI hosts (VMDR detection API) ────────────────────────
-DETECTION = "/api/4.0/fo/asset/host/vm/detection/"
+DETECTION = "/api/6.0/fo/asset/host/vm/detection/"
 
 
 def ai_vuln_qids() -> dict:

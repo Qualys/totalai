@@ -1,6 +1,6 @@
 """VM host detection API: paging, timeouts and the run's scope filters, shared by every detection collector.
 
-Measured on us02 (2026-12-17): a detection call takes 60-80 s whatever it returns (5 hosts or 400), because Qualys reads
+Measured on a test subscription: a detection call takes 60-80 s whatever it returns (5 hosts or 400), because Qualys reads
 the subscription before it answers, and every further page costs about as much again (200-host pages instead of 1000
 made a run 4 minutes slower). So pages stay large and are cut down only when one times out; filters (--tags, the
 window) make pages smaller and runs narrower, but not single calls faster.
@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 from qualys import API_TIMEOUT, QualysError, QualysTimeout
 
-DETECTION = "/api/4.0/fo/asset/host/vm/detection/"
+DETECTION = "/api/6.0/fo/asset/host/vm/detection/"
 MIN_PAGE = 10  # smallest truncation_limit a timed-out page is cut down to
 
 # The run's scope, set once by collect.collect() before the sources run (read-only afterwards, also from worker threads)
