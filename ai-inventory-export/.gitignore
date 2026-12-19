@@ -1,7 +1,5 @@
-# Credentials: copy ai-inventory.conf.example to ai-inventory.conf. Never commit ai-inventory.conf.
 ai-inventory.conf
 
-# Run output and local cache (contain your environment's hosts, software and findings)
 ai-inventory-*/
 ai-inventory-*.zip
 snapshot.json
