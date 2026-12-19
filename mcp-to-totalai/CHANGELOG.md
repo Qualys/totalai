@@ -17,6 +17,21 @@ To upgrade, replace the whole folder but keep your `.env` and `out/`.
 
 ---
 
+## 1.3.1 (2026-12-18)
+
+Faster on large subscriptions. The CSV, commands and options are unchanged.
+
+- `plan` reads the whole subscription once instead of twice. The VMDR detection API reads every host in scope on
+  each call, however few match, so on a subscription with hundreds of thousands of hosts each whole-subscription call
+  can take hours. The one remaining call asks for host IDs only (no results, about 20x less data); QID 48288 results
+  and the evidence are then read together for just those hosts, 300 hosts per call.
+- README: how to narrow the first call with `--tags` (for example a dynamic "Vuln (QID) Exist" tag).
+- Latest VM API versions: host detection `/api/6.0` (was 4.0), scan list `/api/4.0` (was 2.0), scanner appliance
+  list `/api/3.0` (was 2.0). Qualys supports an older major version for six months after a newer one is released.
+  Checked on a test subscription: same parameters accepted, and the same output (detection: identical elements and
+  values on 8 MCP hosts with QID 48288 and all evidence QIDs; appliance 3.0 only adds hardware fields).
+- Same plan as 1.3.0 on test data (60 servers in the default 30-day window, 233 over all history).
+
 ## 1.3.0 (2026-12-17)
 
 Stricter MCP detection rules and no secrets in the output. No change to commands or the CSV format; existing CSVs

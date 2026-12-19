@@ -3,6 +3,11 @@
 All notable changes to ai-inventory-export. Versions follow semver; `python3 ai_inventory_export.py --version` prints the
 current one.
 
+## 1.4.1 (2026-12-18)
+
+- Latest VM host detection API version: `/api/6.0/fo/asset/host/vm/detection/` (was 4.0). Qualys supports an older
+  major version for six months after a newer one is released. Same parameters and the same output (checked on a test subscription).
+
 ## 1.4.0 (2026-12-17)
 
 Large subscriptions: bounded pages, timeouts that recover, a `--tags` filter, server-side window.

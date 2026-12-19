@@ -54,7 +54,7 @@ import mcp_scan_prep as prep                      # noqa: E402  VM detection pag
 import mcp_evidence as mev                        # noqa: E402  processes/containers/ports/CSAM/appliances
 from server import totalai                        # noqa: E402  TotalAI asset create + scan launch
 
-__version__ = "1.3.0"                             # semver; every change gets a CHANGELOG.md entry
+__version__ = "1.3.1"                             # semver; every change gets a CHANGELOG.md entry
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 AI_QIDS_FILES = (os.path.join(_HERE, "ai_ig_qids.json"),                       # shipped with the script
@@ -431,21 +431,26 @@ def fetch(a, api, auth):
     vs = vm_scope(a)
     if vs:
         scope += f", tags {vs['tag_set_include']}"
-    log(f"[1/6] QID {prep.QID_SERVER} detections + host metadata on {api} ({scope})")
-    det = detections(api, auth, str(prep.QID_SERVER), "48288", a.save_xml, ids=ids, ips=a.ips, scope=vs)
+    # The detection API reads every host in scope on each call, however few match (a whole large subscription can take
+    # hours per call). So the whole subscription is read ONCE, for host IDs only (no RESULTS, ~20x less data); QID
+    # 48288 results and the evidence are then read together, limited to those host IDs.
+    qids = f"{prep.QID_SERVER},{mev.EVIDENCE_QIDS}"
     if a.ips or ids:
         scope_ids = ids
     else:
-        log("[2/6] hosts with any AI/MCP IG QID")
-        scope_ids = sorted(host_ids(det) | host_ids(prep.vm_detections(api, auth, {
+        log(f"[1/6] hosts with QID {prep.QID_SERVER} or any AI/MCP IG QID on {api} ({scope}) - one pass, IDs only")
+        scope_ids = sorted(host_ids(prep.vm_detections(api, auth, {
             "action": "list", "qids": ",".join(ai_qids()), "show_results": "0", "show_igs": "1",
             "status": "New,Active,Re-Opened", "truncation_limit": "1000", "output_format": "XML", **vs},
             "ai-hosts", a.save_xml)), key=int)
         log(f"      {len(scope_ids)} host(s)")
-    log("[2/6] processes, containers, listening ports and network-scan ports for those hosts")
-    ev = detections(api, auth, mev.EVIDENCE_QIDS, "evidence", a.save_xml, ids=scope_ids,
-                    ips=a.ips if not scope_ids else None, scope=vs, fatal=False) if (scope_ids or a.ips) else []
-    return det, ev
+        if not scope_ids:
+            return [], []
+    log(f"[2/6] QID {prep.QID_SERVER} results, processes, containers, listening ports and network-scan ports" +
+        (f" for {len(scope_ids)} host(s)" if scope_ids else f" ({scope})"))
+    pages = detections(api, auth, qids, "detections", a.save_xml, ids=scope_ids,
+                       ips=a.ips if not scope_ids else None, scope=vs, fatal=False)
+    return pages, pages                           # parsers pick the QIDs they need
 
 
 def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list, scanner_lookup=None):
@@ -1195,7 +1200,7 @@ def cmd_check(a, stem=None):
     log(f"check on {pod}: VM API {api}, gateway {gw} (read-only)")
     log("  (the VMDR detection check can take a minute on a large subscription)")
 
-    ok, r = _probe(vm("/api/4.0/fo/asset/host/vm/detection/",
+    ok, r = _probe(vm("/api/6.0/fo/asset/host/vm/detection/",
                       {"action": "list", "qids": str(prep.QID_SERVER), "show_results": "0", "show_igs": "1",
                        "truncation_limit": "1"}),
                    300)
@@ -1206,10 +1211,10 @@ def cmd_check(a, stem=None):
         report("FAIL", "VMDR host detections", r, "the user needs VMDR API access (plan reads host detections)")
 
     since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    ok, r = _probe(vm("/api/2.0/fo/scan/", {"action": "list", "launched_after_datetime": since}))
+    ok, r = _probe(vm("/api/4.0/fo/scan/", {"action": "list", "launched_after_datetime": since}))
     report("OK" if ok else "WARN", "VMDR scan list", "readable" if ok else r,
            "optional: without it plan cannot tell which scanner last scanned a host")
-    ok, r = _probe(vm("/api/2.0/fo/appliance/", {"action": "list"}))
+    ok, r = _probe(vm("/api/3.0/fo/appliance/", {"action": "list"}))
     report("OK" if ok else "WARN", "VMDR scanner appliances",
            f"readable - {r.count(b'<APPLIANCE>')} appliance(s)" if ok else r,
            "optional: without it internal scanners are matched by TotalAI appliance IP only")

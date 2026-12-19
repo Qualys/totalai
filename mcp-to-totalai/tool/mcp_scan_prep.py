@@ -7,7 +7,7 @@ Flow (read-only):
   1-2. Detections VMDR host detection API, qids=48288[,5004519], show_results=1
                   -> the flagged hosts plus the probe reply / process list.
                   One call by default: the API cost is the subscription-wide QID
-                  filter (~15 min on us02), not the result text.
+                  filter (it reads every host in scope), not the result text.
                   --two-step: host list (show_results=0) then details by host ID.
                   --ids:      details for known host IDs only.
   3. Classify     one row per host + port (see VERDICTS below)
@@ -152,8 +152,9 @@ def vm_detections(api, auth, params, what, save_dir=None, fatal=True):
     """Call the VM host detection API, following WARNING/URL pagination.
     A page that times out is asked for again with half the truncation_limit (down to MIN_PAGE), not repeated as is.
     fatal=False: a page that still fails raises VMApiError (the caller decides) instead of exiting."""
-    # v4.0: v2.0 is end-of-service (EOL ~2027-06); v4.0 output verified identical on us02 2026-11-25
-    url = api.rstrip("/") + "/api/4.0/fo/asset/host/vm/detection/"
+    # v6.0, the latest version: same parameters and output as v4.0. Qualys supports an older major version for six
+    # months after a newer one is released.
+    url = api.rstrip("/") + "/api/6.0/fo/asset/host/vm/detection/"
     nxt, pages, timeouts = url + "?" + urllib.parse.urlencode(params), [], 0
     while nxt:
         t0 = time.time()
@@ -256,7 +257,7 @@ def classify_probe(r, ip, port, ssl):
     else:
         hdrs, body = "", resp
     # our own request reflected back in the BODY (JSON echo servers, PHP var_dump / IIS ALL_HTTP pages, error pages
-    # that print the requested path). An echo can contain any marker we sent (VULN-410162, VULN-474491).
+    # that print the requested path). An echo can contain any marker we sent.
     if re.search(r'"mcp-protocol-version"\s*:|qualys-scan|HTTP_MCP_PROTOCOL_VERSION|'
                  r'^[ \t]*MCP-Protocol-Version:[ \t]*\S+[ \t]*\r?$', body, re.I | re.M):
         return dict(verdict="false_positive_echo", url=url, evidence="echoed our request headers")
@@ -347,7 +348,7 @@ def classify_agent(r, ip):
             continue
         cmd = mev.command_of(line)              # ps columns + env removed; redacted below, before any output
         # Qualys flagged this line. Drop it only when it is positively not a server (GitLab Runner, log tee, an
-        # mcp-named file - CRM-164822) or when 'mcp' was only in the environment (CRM-165108).
+        # mcp-named file) or when 'mcp' was only in the environment.
         if mev.NOT_SERVER.search(cmd) or not re.search(r"mcp|modelcontextprotocol|--transport|--outputTransport",
                                                        mev.MCP_FILE_ONLY.sub(" ", cmd), re.I):
             continue

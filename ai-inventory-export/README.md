@@ -40,7 +40,7 @@ The tool only reads. It never creates, changes or deletes anything in Qualys, so
 | Module | Permission (as Qualys names it) | APIs it allows | If missing |
 |---|---|---|---|
 | CSAM (Asset Inventory) | Module access + **API Access** | `/rest/2.0/search/am/asset`, `/rest/2.0/am/asset/component` | Required: the asset, software and component files depend on it |
-| VMDR | Module access + user role **API** checkbox (a Reader is enough) | `/api/4.0/fo/asset/host/vm/detection/` | Required: the asset, software and component files depend on it |
+| VMDR | Module access + user role **API** checkbox (a Reader is enough) | `/api/6.0/fo/asset/host/vm/detection/` | Required: the asset, software and component files depend on it |
 | TotalCloud | A role that can read the inventory, and **Policy, Control and Exception Access** (`CLOUDVIEW.POLICY.CONTROL.ACCESS`) for posture. The **TotalCloud Policy Reader** role covers posture | `/cloudview-api/rest/v1/resourceTypes`, `/cloudview-api/rest/v2/resource/...`, `/cloudview-api/rest/v1/controls/metadata/list`, `/cloudview-api/rest/v1/{cloud}/evaluations/...` | `cloud` / `posture` are `error` or empty; the rest are written |
 | TotalAI | **TotalAI UI Access** (the **TA Reader** role is enough) | `/tai/api/1.1/asset/search`, `/tai/api/1.0/detection/search` | `totalai` is `error` (no access) or a `Note:` (not in the subscription); the rest are written |
 | Container Security | Module access + Container Security API access, with read access to images and containers | `/csapi/v1.3/images`, `/csapi/v1.3/images/{sha}/software`, `/csapi/v1.3/containers` | `containers` is `error` or a `Note:`; the rest are written |
@@ -257,7 +257,7 @@ All reads. Paths are relative to your platform's gateway URL or VM API URL.
 |---|---|---|
 | Login | `POST /auth/oauth` or `/auth/oidc` (OAuth client), `POST /auth` (user) | Token |
 | assets | `POST /rest/2.0/search/am/asset` | CSAM assets with AI software |
-| detections | `POST /api/4.0/fo/asset/host/vm/detection/` | AI detection QIDs with their results |
+| detections | `POST /api/6.0/fo/asset/host/vm/detection/` | AI detection QIDs with their results |
 | processes | same, QIDs 45517, 45551, 45565, 45594, 45367, 48206, 370440 | Running processes and containers on AI hosts |
 | extensions | same, QIDs 45211, 45534, 45253, 45516, 45648, 45720, 45710, 45722, 45724, 45725, 45726 | Browser extensions, IDE plugins, headless browsers |
 | components | `POST /rest/2.0/am/asset/component`, `GET /rest/2.0/am/asset/component/{assetId}` | Software components on AI assets |
@@ -313,4 +313,4 @@ run; if one item, page or account inside a source fails, the rest of that source
 
 Yash Jhunjhunwala (Lead SME, Cloud Security)
 Project: ai-inventory-export
-Last updated: 17 December 2026
+Last updated: 18 December 2026

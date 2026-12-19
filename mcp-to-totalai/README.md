@@ -234,10 +234,12 @@ Each `plan` writes a new CSV, so earlier runs are kept.
   so, and the appliance is matched by subnet or cloud account instead.
 - **`NO_HOST_ALIVE`** on an internal scan means that appliance cannot reach the host. Check routing and firewall /
   security groups, or choose another appliance or tag, set `action` to `rescan` and apply again.
-- **Run time.** Each VMDR detection call takes a minute or more on any subscription, because Qualys reads the
-  subscription before it answers, and longer on a large one. `plan` makes 3 such calls plus one per 300 hosts with AI
-  evidence. Try it on a few hosts first with `--ips` / `--ids`, and split a large subscription into runs with
-  `--tags` (for example one tag per business unit or cloud account).
+- **Run time.** Each VMDR detection call reads every host in its scope before it answers, however few hosts match:
+  a minute or more on any subscription, and hours on one with hundreds of thousands of hosts. So `plan` reads the
+  whole subscription only once, for host IDs only (hosts with QID 48288 or another AI/MCP QID), and then reads the
+  QID 48288 results and the evidence for just those hosts, one call per 300 hosts. On a very large subscription,
+  narrow even that first call with `--tags`: for example a dynamic tag with a "Vuln (QID) Exist" rule for QID 48288
+  and the AI QIDs, or one tag per business unit or cloud account. Try it on a few hosts first with `--ips` / `--ids`.
 - **Timeouts.** One VMDR request may take up to 900 seconds (`QUALYS_API_TIMEOUT` to change it). A page that times
   out is asked for again with half as many hosts (pages are otherwise up to 500 hosts, 300 in the evidence step).
 - **A failed evidence batch** no longer stops `plan`: the other batches are read, the CSV is written, and `plan`
@@ -284,5 +286,5 @@ For support, send the `_run.log` file (it starts with the tool version). It has 
 
 Yash Jhunjhunwala (Lead SME, Cloud Security)
 Project: mcp-to-totalai
-Last updated: 17 December 2026
+Last updated: 18 December 2026
 

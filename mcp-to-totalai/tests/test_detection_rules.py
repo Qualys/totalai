@@ -1,6 +1,6 @@
 """Detection rules for QID 48288 RESULTS and process evidence (offline, stdlib unittest).
 
-The cases come from the MCP detection review (live testbed + real us02 48288 results + Jira 48288 tickets).
+The cases come from an MCP detection review: a local test bench, real-world QID 48288 result shapes and field reports.
 Run: python3 -m unittest discover -s tests -v   (from the mcp-to-totalai folder)
 """
 import os, sys, unittest
@@ -64,14 +64,14 @@ class NetworkPositives(unittest.TestCase):
         r = 'HTTP/1.1 401 Unauthorized\nWWW-Authenticate: Basic realm="qualys-mcp"\n\n<html>401</html>'
         self.assertEqual(verdict(r, method="GET", path="/"), "auth_required")
 
-    def test_token_error_text(self):                  # VULN-399072
+    def test_token_error_text(self):                  # token-error text from an MCP gateway
         r = ('HTTP/1.1 401 Unauthorized\n\n{"error":"invalid_token","error_description":"Token expired - clear '
              'authentication tokens in your MCP client and reconnect"}')
         self.assertEqual(verdict(r, method="GET", path="/"), "auth_required")
 
 
 class NetworkNegatives(unittest.TestCase):
-    def test_sse_data_without_endpoint_event(self):  # real us02: 49 look-alike listeners on one host
+    def test_sse_data_without_endpoint_event(self):  # look-alike event streams
         self.assertEqual(verdict("data: /messages/918e9b66-ca3b\n\n", method="GET", path="/sse"), "likely_network")
 
     def test_lsp_style_capabilities_only(self):      # 'capabilities' alone is not MCP (LSP initialize looks like it)
@@ -92,15 +92,15 @@ class NetworkNegatives(unittest.TestCase):
              'oauth-protected-resource"\n\n')
         self.assertEqual(verdict(r, method="GET", path="/v1/orders"), "weak")
 
-    def test_iis_header_echo(self):                  # VULN-410162
+    def test_iis_header_echo(self):                  # IIS header dump
         r = 'HTTP/1.1 200 OK\n\n<pre>HTTP_MCP_PROTOCOL_VERSION:2025-06-18\nHTTP_HOST:10.0.0.5</pre>'
         self.assertEqual(verdict(r, method="GET", path="/"), "false_positive_echo")
 
-    def test_json_echo(self):                        # real us02 echo servers
+    def test_json_echo(self):                        # echo servers
         r = 'HTTP/1.1 200 OK\n\n{"headers":{"mcp-protocol-version":"2025-06-18","qualys-scan":"VM"}}'
         self.assertEqual(verdict(r, method="GET", path="/"), "false_positive_echo")
 
-    def test_reflected_path_404(self):               # VULN-474491 / VULN-395721
+    def test_reflected_path_404(self):               # error page repeats the path
         r = 'HTTP/1.1 404 Not Found\n\n<pre>Cannot GET /mcp-server/mcp</pre>'
         self.assertEqual(verdict(r, method="GET", path="/mcp-server/mcp"), "false_positive_echo")
 
@@ -114,12 +114,12 @@ class NetworkNegatives(unittest.TestCase):
 
 
 class Processes(unittest.TestCase):
-    def test_env_values_do_not_match(self):          # CRM-165108: -mcp inside an env value
+    def test_env_values_do_not_match(self):          # -mcp inside an environment value
         line = ("root 1 0.0 0.1 1 1 ? Ssl 10:00 0:01 /usr/bin/java -jar billing.jar --port 8443 "
                 "SECRET_ARN=arn:aws:secretsmanager:us-east-1:1:secret:prod-mcp-abc PATH=/usr/bin")
         self.assertEqual(mev.parse_processes(line), {})
 
-    def test_gitlab_runner(self):                    # CRM-164822
+    def test_gitlab_runner(self):                    # CI runner, not an MCP server
         self.assertFalse(mev.is_mcp_command(mev.command_only(
             "/usr/bin/gitlab-runner run --working-directory /home/gitlab-runner --listen-address :9252 mcp_server")))
 
@@ -247,6 +247,36 @@ class ReviewFindings(unittest.TestCase):
         row = prep.parse([xml.encode()])[0]
         self.assertEqual(row["verdict"], "definitive")
         self.assertNotIn("secret0123456", row["evidence"])
+
+
+class FetchCalls(unittest.TestCase):
+    """Whole-subscription plan: ONE subscription-wide call (IDs only), then calls limited to those host IDs."""
+
+    def test_one_subscription_walk(self):
+        import types
+        import mcp_detect_to_scan as m2t
+        calls = []
+        host = (b"<HOST_LIST_VM_DETECTION_OUTPUT><RESPONSE><HOST_LIST>" +
+                b"".join(b"<HOST><ID>%d</ID></HOST>" % i for i in range(1, 651)) +
+                b"</HOST_LIST></RESPONSE></HOST_LIST_VM_DETECTION_OUTPUT>")
+
+        def fake(api, auth, params, what, save_dir=None, fatal=True):
+            calls.append(dict(params))
+            return [host] if "ids" not in params else [b"<X/>"]
+        old = m2t.prep.vm_detections
+        m2t.prep.vm_detections = fake
+        try:
+            a = types.SimpleNamespace(from_xml=None, ids=None, ips=None, tags=None, save_xml=None)
+            m2t.fetch(a, "https://qualysapi.example", "x")
+        finally:
+            m2t.prep.vm_detections = old
+        whole = [c for c in calls if "ids" not in c]
+        self.assertEqual(len(whole), 1)                              # was 2 (48288 with results + AI hosts)
+        self.assertEqual(whole[0]["show_results"], "0")
+        self.assertIn("48288", whole[0]["qids"].split(","))
+        scoped = [c for c in calls if "ids" in c]
+        self.assertEqual(len(scoped), 3)                             # 650 hosts / 300 per call
+        self.assertTrue(all("48288" in c["qids"].split(",") and c["show_results"] == "1" for c in scoped))
 
 
 if __name__ == "__main__":

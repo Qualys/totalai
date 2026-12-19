@@ -8,7 +8,7 @@ Sources (all VM host detection API, IG QIDs, one call per host batch):
   network      82023 Open TCP Services (scanner saw the port open), and the address the scanner used,
                from "Host: <addr>:<port>" in 12230 / 13910 / 48118 / 45266 / 86565 web replies
 plus, optionally, CSAM (openPortListData, cloudProvider instance state / public IP) and the
-scanner appliance list (VM API /api/2.0/fo/appliance/) to pick a scanner for internal assets.
+scanner appliance list (VM API /api/3.0/fo/appliance/) to pick a scanner for internal assets.
 
 Confidence per MCP server (host + port):
   confirmed  QID 48288 got an MCP protocol reply (initialize / SSE endpoint) on that port
@@ -51,11 +51,11 @@ NOT_SERVER = re.compile(r"^\s*\"?(\S*[/\\])?(tee|tail|grep|less|cat|docker(-buil
 PS_PREFIX = re.compile(r"^\S+\s+\d+\s+[\d.]+\s+[\d.]+\s+\d+\s+\d+\s+\S+\s+\S+\s+\S+(?:\s+\S+){0,4}?\s+\d+:\d\d(?::\d\d)?\s+")
 # Process lines from 'ps auxwwe' carry the environment after the command (VAR=value ...). The MCP match must look at
 # the command only: an env value (a secret ARN, a GitLab feature flag 'mcp_server') is not an MCP server
-# (CRM-165108, CRM-164822). Ports may still come from the environment (MCP_PORT=...). (?<!\S) keeps it linear.
+# Ports may still come from the environment (MCP_PORT=...). (?<!\S) keeps it linear.
 ENV_PAIR = re.compile(r"(?<!\S)[A-Za-z_][A-Za-z0-9_]*=\S*")
 # a file argument that merely contains 'mcp' (log files, configs) is not an MCP server: 'tee vulnerable-mcp.log'
 MCP_FILE_ONLY = re.compile(r"\S*mcp\S*\.(log|txt|out|err|json|ya?ml|toml|md|pid|lock|csv)\b", re.I)
-# Secrets in command lines must never reach the CSV or the log (CRM-161223, CRM-161833, VULN-514754).
+# Secrets in command lines must never reach the CSV or the log.
 # Keys are matched only in key shape - a --flag, VAR=, key: or a JSON key - so 'mcp-server-auth' or 'auth_mcp:app'
 # are left alone; a value that is itself the next --flag is never taken.
 _KEY = (r"(?:api[_-]?key|apikey|token|secret|passw(?:or)?d|pass|pwd|auth(?:orization)?|bearer|credentials?|"
@@ -457,7 +457,7 @@ def csam_assets(gw, tok, asset_ids, search, state_fn=None):
 # ---------------------------------------------------------------- scanner appliances
 def appliances(api, auth, opener):
     """VM API appliance list -> [dict(id, name, online, nets[ip_network], ip, account, provider)]"""
-    req = urllib.request.Request(api.rstrip("/") + "/api/2.0/fo/appliance/?action=list&output_mode=full"
+    req = urllib.request.Request(api.rstrip("/") + "/api/3.0/fo/appliance/?action=list&output_mode=full"
                                  "&include_cloud_info=1", headers={"Authorization": f"Basic {auth}",
                                                                    "X-Requested-With": "mcp_detect_to_scan"})
     root = ET.fromstring(opener(req, 300, "scanner appliance list"))
@@ -521,7 +521,7 @@ def scanner_history(api, auth, opener, hosts, apps, before=timedelta(days=3), af
     Qualys external scanner)."""
     H = {"Authorization": f"Basic {auth}", "X-Requested-With": "mcp_detect_to_scan"}
     get = lambda params, t, what: opener(urllib.request.Request(
-        api.rstrip("/") + "/api/2.0/fo/scan/?" + urllib.parse.urlencode(params), headers=H), t, what)
+        api.rstrip("/") + "/api/4.0/fo/scan/?" + urllib.parse.urlencode(params), headers=H), t, what)
     iso = lambda d: d.strftime("%Y-%m-%dT%H:%M:%SZ")
     parse = lambda s: datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     by_name = {(a.get("name") or "").lower(): a for a in apps}
@@ -630,7 +630,7 @@ def scanner_history(api, auth, opener, hosts, apps, before=timedelta(days=3), af
 
 def tas_appliances(gw, tok, call):
     """TotalAI / TotalAppSec scanner appliances - the IDs TotalAI scan/launch expects in selectedScannerAppliance
-    (the VM API /api/2.0/fo/appliance/ IDs are different and are rejected with 404).
+    (the VM API /api/3.0/fo/appliance/ IDs are different and are rejected with 404).
     POST {gateway}/tas/rest/appliance/1.0/search {"filter": {}} -> [dict(tas_id, name, connected, lan_ip, version)]"""
     out, scroll, seen = [], None, set()
     for _ in range(MAX_PAGES):
