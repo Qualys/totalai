@@ -114,10 +114,11 @@ def _fail(msg, fatal):
     raise VMApiError(msg)
 
 
-def _open(req, timeout, what, retries=4, retry_timeouts=True, fatal=True):
+def _open(req, timeout, what, retries=4, retry_timeouts=True, fatal=True, raise_401=False):
     """urlopen with backoff on 409 (VM API concurrency limit) / 429 / 5xx.
     retry_timeouts=False: a timeout raises _Timeout at once, so the caller can ask for less instead of the same again.
-    fatal=False: a final failure raises VMApiError instead of exiting."""
+    fatal=False: a final failure raises VMApiError instead of exiting.
+    raise_401=True: HTTP 401 raises _Unauthorized (the caller renews its token) instead of exiting."""
     for attempt in range(retries + 1):
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -125,6 +126,8 @@ def _open(req, timeout, what, retries=4, retry_timeouts=True, fatal=True):
         except urllib.error.HTTPError as e:
             body = e.read()[:600].decode(errors="replace")
             if e.code == 401:
+                if raise_401:
+                    raise _Unauthorized() from None
                 sys.exit(f"{what}: HTTP 401 - check the username/password")
             if e.code in (409, 429, 500, 502, 503, 504) and attempt < retries:
                 wait = int(e.headers.get("Retry-After") or 0) or 30 * (attempt + 1)
@@ -197,6 +200,36 @@ def vm_detections(api, auth, params, what, save_dir=None, fatal=True):
 # Not every subscription has it yet: when it is missing the caller falls back to the classic API above.
 # Its pages are converted to the classic XML layout, so the parsers, --save-xml and --from-xml work unchanged.
 HLD_PATH = "/vmrs/api/1.0/host/list/detections"
+TOKEN_MAX_AGE = 3 * 3600                          # gateway tokens last 4 hours: renew well before that
+
+
+class _Unauthorized(Exception):
+    """HTTP 401 from the gateway: the token expired or was revoked."""
+
+
+class GatewayToken:
+    """A gateway login token that renews itself: before it gets old (TOKEN_MAX_AGE) and when the gateway answers
+    401. mint() returns a new token; `value` is an existing one to start with (minted now if not given)."""
+
+    def __init__(self, mint, value=None, now=time.time):
+        self._mint, self._now = mint, now
+        self.value, self.issued = (value, now()) if value else (mint(), now())
+        self.renewals = 0
+
+    def get(self):
+        if self._now() - self.issued > TOKEN_MAX_AGE:
+            log("  gateway token is getting old - logging in again")
+            self.renew()
+        return self.value
+
+    def renew(self):
+        self.value, self.issued = self._mint(), self._now()
+        self.renewals += 1
+        return self.value
+
+
+def _token(t):
+    return t.get() if isinstance(t, GatewayToken) else t
 HLD_PAGE = 10000                                  # hosts per page (the API maximum)
 # The new API only returns hosts whose last scan falls inside a scan-date window (6 months when none is given, at
 # most 12 months per request), so a run walks back one 12-month window at a time.
@@ -223,13 +256,15 @@ def _hld_open(req, what):
             raw = r.read()
     except urllib.error.HTTPError as e:
         raw = e.read()
+        if e.code == 401:
+            raise _Unauthorized() from None
         if e.code in (403, 404, 405, 501):
             raise HLDUnavailable(f"HTTP {e.code} {_hld_error(raw)}") from None
         if e.code in (409, 429, 500, 502, 503, 504):
             time.sleep(5)
             raw = _open(urllib.request.Request(req.full_url, data=req.data, method=req.get_method(),
                                                headers=dict(req.header_items())),
-                        API_TIMEOUT, what, retry_timeouts=False, fatal=False)
+                        API_TIMEOUT, what, retry_timeouts=False, fatal=False, raise_401=True)
         else:
             raise VMApiError(f"{what}: HTTP {e.code} {_hld_error(raw)}") from None
     except RETRYABLE as e:
@@ -238,7 +273,7 @@ def _hld_open(req, what):
         time.sleep(5)
         raw = _open(urllib.request.Request(req.full_url, data=req.data, method=req.get_method(),
                                            headers=dict(req.header_items())),
-                    API_TIMEOUT, what, retry_timeouts=False, fatal=False)
+                    API_TIMEOUT, what, retry_timeouts=False, fatal=False, raise_401=True)
     try:
         d = json.loads(raw)
     except ValueError:
@@ -312,8 +347,20 @@ def hld_detections(gateway, token, body, what, save_dir=None, years=1, max_pages
     found_since (UTC 'YYYY-MM-DDTHH:MM:SSZ'): only detections found since then (detectionUpdatedDateTime.after, the
     new API's name for the classic detection_processed_after)."""
     url = gateway.rstrip("/") + HLD_PATH
-    hdr = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "application/json",
-           "User-Agent": UA}
+
+    def call(full_url, data, label):
+        """One request with the current token. On 401 a GatewayToken is renewed and the request sent once more."""
+        for attempt in (1, 2):
+            hdr = {"Authorization": f"Bearer {_token(token)}", "Content-Type": "application/json",
+                   "Accept": "application/json", "User-Agent": UA}
+            req = urllib.request.Request(full_url, method="POST" if data is not None else "GET", data=data, headers=hdr)
+            try:
+                return _hld_open(req, label)
+            except _Unauthorized:
+                if attempt == 2 or not isinstance(token, GatewayToken):
+                    raise VMApiError(f"{label}: HTTP 401 - the gateway refused the login token") from None
+                log(f"  {label}: gateway token expired - logging in again")
+                token.renew()
     pages, seen = [], set()
     wins = hld_windows(years * (HLD_WINDOW_DAYS - 1))
     for wi, (after, before) in enumerate(wins):
@@ -326,8 +373,7 @@ def hld_detections(gateway, token, body, what, save_dir=None, years=1, max_pages
             b = dict(body, assetsPerPage=per, dateFilter=df)
             t0 = time.time()
             try:
-                d = _hld_open(urllib.request.Request(url, method="POST", data=json.dumps(b).encode(), headers=hdr),
-                              label)
+                d = call(url, json.dumps(b).encode(), label)
                 break
             except _Timeout:
                 if per <= MIN_PAGE * 10:
@@ -358,7 +404,7 @@ def hld_detections(gateway, token, body, what, save_dir=None, years=1, max_pages
                                  f"not followed, the login token is only sent to {here.netloc}")
             t0 = time.time()
             try:
-                d = _hld_open(urllib.request.Request(nxt, headers=hdr), label)
+                d = call(nxt, None, label)
             except _Timeout:
                 raise VMApiError(f"{label} page {n + 1}: no answer in {API_TIMEOUT}s - set QUALYS_API_TIMEOUT "
                                  f"higher, or narrow the run with --tags / --ids / --ips") from None

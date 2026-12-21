@@ -1162,7 +1162,8 @@ def cmd_plan(a, stem):
     if a.appliance or a.scanner_tag:                  # check the flag before the (slow) VMDR fetch
         finalize_scanners(gw, tok, [dict(action="skip", scanner_type="INTERNAL", warning="")], None,
                           f"{stem}_appliances.csv", appliance=a.appliance, scanner_tag=a.scanner_tag)
-    det_pages, ev_pages = fetch(a, api, basic, gw, tok)
+    # the VMDR reads can run for hours on a large subscription: the token renews itself (before 4 hours, and on 401)
+    det_pages, ev_pages = fetch(a, api, basic, gw, prep.GatewayToken(lambda: mint_jwt(gw, user, pw), tok))
     tok = mint_jwt(gw, user, pw)                      # fresh token after the fetch
     csam_lookup = None
     if not a.no_csam:

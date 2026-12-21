@@ -576,5 +576,86 @@ class NewDetectionApiErrors(unittest.TestCase):
             m2t.fetch(self._args(ids="7,abc"), "https://api.example", "x", "https://gw.example", "tok")
 
 
+class GatewayTokenRenewal(unittest.TestCase):
+    """Long VMDR reads: the gateway token is renewed before it expires and when the gateway answers 401."""
+
+    def _page(self, nxt=None):
+        d = {"status": "success", "hostListDetections": {"hostList": [{"id": "1", "detectionList": [{"qid": 48288}]}]}}
+        return dict(d, nextPageRef=nxt) if nxt else d
+
+    def test_renews_when_old(self):
+        clock = [1000.0]
+        minted = []
+        t = prep.GatewayToken(lambda: minted.append(1) or f"tok{len(minted)}", "tok0", now=lambda: clock[0])
+        self.assertEqual(t.get(), "tok0")
+        clock[0] += prep.TOKEN_MAX_AGE - 60
+        self.assertEqual(t.get(), "tok0")
+        clock[0] += 120
+        self.assertEqual(t.get(), "tok1")
+        self.assertEqual(len(minted), 1)
+
+    def test_renews_once_on_401_and_resends(self):
+        sent = []
+        def fake_open(req, what):
+            sent.append(req.get_header("Authorization"))
+            if len(sent) == 1:
+                return self._page("https://gw.example/vmrs/next?p=2")
+            if len(sent) == 2:
+                raise prep._Unauthorized()
+            return self._page()
+        t = prep.GatewayToken(lambda: "fresh", "stale")
+        old = prep._hld_open
+        prep._hld_open = fake_open
+        try:
+            out = prep.hld_detections("https://gw.example", t, {"hostTarget": {"hostIds": [1]}}, "t")
+        finally:
+            prep._hld_open = old
+        self.assertEqual(len(out), 2)
+        self.assertEqual(sent, ["Bearer stale", "Bearer stale", "Bearer fresh"])
+        self.assertEqual(t.renewals, 1)
+
+    def test_gives_up_after_one_renewal(self):
+        calls = []
+        def always_401(req, what):
+            calls.append(1)
+            raise prep._Unauthorized()
+        old = prep._hld_open
+        prep._hld_open = always_401
+        try:
+            with self.assertRaises(prep.VMApiError):
+                prep.hld_detections("https://gw.example", prep.GatewayToken(lambda: "x", "y"),
+                                    {"hostTarget": {"hostIds": [1]}}, "t")
+            with self.assertRaises(prep.VMApiError):                 # a plain string token cannot be renewed
+                prep.hld_detections("https://gw.example", "y", {"hostTarget": {"hostIds": [1]}}, "t")
+        finally:
+            prep._hld_open = old
+        self.assertEqual(len(calls), 3)
+
+    def test_first_401_is_unauthorized(self):
+        import io, urllib.error
+        def fake_urlopen(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 401, "x", {}, io.BytesIO(b"{}"))
+        old = prep.urllib.request.urlopen
+        prep.urllib.request.urlopen = fake_urlopen
+        try:
+            with self.assertRaises(prep._Unauthorized):
+                prep._hld_open(prep.urllib.request.Request("https://gw.example/x"), "t")
+        finally:
+            prep.urllib.request.urlopen = old
+
+    def test_401_on_a_retried_request_does_not_exit(self):
+        import io, urllib.error
+        codes = iter([503, 401])
+        def fake_urlopen(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, next(codes), "x", {}, io.BytesIO(b"{}"))
+        old_u, old_s = prep.urllib.request.urlopen, prep.time.sleep
+        prep.urllib.request.urlopen, prep.time.sleep = fake_urlopen, lambda s: None
+        try:
+            with self.assertRaises(prep._Unauthorized):
+                prep._hld_open(prep.urllib.request.Request("https://gw.example/x"), "t")
+        finally:
+            prep.urllib.request.urlopen, prep.time.sleep = old_u, old_s
+
+
 if __name__ == "__main__":
     unittest.main()

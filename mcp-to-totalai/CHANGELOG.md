@@ -35,6 +35,8 @@ are unchanged; existing CSVs keep working.
 - New-API client hardening: next pages are followed only on the same gateway over https, a slow later page ends with
   a clear timeout message, control characters in probe replies no longer break parsing, and a failure is reported as
   a failure (not as "not available") before falling back.
+- The gateway login token renews itself during the VMDR reads (after 3 hours, or on HTTP 401), so a read that runs
+  longer than the token's 4-hour life no longer fails.
 - MCP probe results are read the same way whether or not the results text keeps its blank lines (the new API drops
   them), so both APIs give the same confidence for every MCP server.
 - `--save-xml` / `--from-xml` keep working: pages from the new API are saved in the classic XML layout.

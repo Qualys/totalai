@@ -286,6 +286,8 @@ Things to know about the new API:
 - **`--ids` / `--ips` together with `--tags`** use the classic API: the new API returns hosts that match *either*
   the IDs or the tags, while the classic API narrows the IDs by the tags.
 - **If the new API fails mid-run**, `plan` logs the error and reads everything again through the classic API.
+- **Long runs.** Gateway login tokens last 4 hours. `plan` logs in again by itself after 3 hours, or at once if the
+  gateway refuses the token, so a long read on a large subscription does not stop half way.
 - **`--vm-api new`** stops with an error instead of falling back, for testing. **`--vm-api classic`** always uses
   the classic API.
 
