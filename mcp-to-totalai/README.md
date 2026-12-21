@@ -89,6 +89,7 @@ OK    VMDR host detections         readable - hosts with QID 48288 found
 OK    VMDR scan list               readable
 OK    VMDR scanner appliances      readable - 4 appliance(s)
 OK    gateway login                token issued
+OK    VMDR new detection API       available - plan uses it (faster)
 OK    CSAM asset search            readable
 OK    TotalAI MCP assets           readable
 OK    TotalAI scanner appliances   3 appliance(s), 2 connected, tags: dc-east, aws-prod
@@ -112,6 +113,9 @@ This writes `out/mcp-<date-time>.csv`, one row per MCP server, and prints a summ
 | `--min-confidence` | `confirmed`, `likely` (default) or `potential`. Rows below it are planned as `skip` |
 | `--appliance NAME` | Use this internal scanner appliance for every private MCP server |
 | `--scanner-tag TAG` | Use any internal appliance with this tag for every private MCP server |
+| `--vm-api` | `auto` (default), `new` or `classic`: which VMDR host detection API to read. See [VMDR detection API](#vmdr-detection-api) |
+| `--scan-years N` | New API only: read hosts last scanned in the past N years (default 1, up to 5) |
+| `--days N` | Only detections found in the last N days, filtered by Qualys (default 30; `0` = all) |
 
 What `plan` does:
 
@@ -138,7 +142,10 @@ What `plan` does:
 Out of scope:
 - **Terminated cloud instances** are dropped.
 - **Stopped instances** are listed as `skip` with a warning.
-- **Old evidence:** only evidence from the last 30 days counts.
+- **Old evidence:** only detections found in the last 30 days count (`--days N` to change it, `--days 0` for all).
+  Qualys filters them, so older detections are not downloaded at all. The one exception: QID 48288 at any date, and
+  the containers of the hosts that have it, are read for MCP paths only (which path a container image serves). A
+  server is `confirmed` only by a QID 48288 found within the window.
 
 ### 4. Review the CSV (optional)
 
@@ -234,7 +241,8 @@ Each `plan` writes a new CSV, so earlier runs are kept.
   so, and the appliance is matched by subnet or cloud account instead.
 - **`NO_HOST_ALIVE`** on an internal scan means that appliance cannot reach the host. Check routing and firewall /
   security groups, or choose another appliance or tag, set `action` to `rescan` and apply again.
-- **Run time.** Each VMDR detection call reads every host in its scope before it answers, however few hosts match:
+- **Run time.** `plan` uses the new VMDR host detection API when your subscription has it, which is several times
+  faster: see [VMDR detection API](#vmdr-detection-api). With the classic API, each VMDR detection call reads every host in its scope before it answers, however few hosts match:
   a minute or more on any subscription, and hours on one with hundreds of thousands of hosts. So `plan` reads the
   whole subscription only once, for host IDs only (hosts with QID 48288 or another AI/MCP QID), and then reads the
   QID 48288 results and the evidence for just those hosts, one call per 300 hosts. On a very large subscription,
@@ -248,6 +256,40 @@ Each `plan` writes a new CSV, so earlier runs are kept.
   last run.
 - **Without the wrappers:** `python3 tool/mcp_detect_to_scan.py <command> --env-file .env ...` works the same way.
 - **More options:** `./run.sh plan --help-all` and `./run.sh apply --help-all`.
+
+## VMDR detection API
+
+`plan` can read VMDR host detections through either of two Qualys APIs. Both give the same results.
+
+| | New host detection API | Classic host detection API |
+|---|---|---|
+| Endpoint | `POST <gateway>/vmrs/api/1.0/host/list/detections` (JSON) | `<VM API>/api/6.0/fo/asset/host/vm/detection/` (XML) |
+| Login | Gateway token (the same user and password) | Basic auth |
+| Hosts per page | Up to 10,000 | 500 (this tool's setting) |
+| Speed | Several times faster: a whole subscription is usually one page | Each call reads every host in scope, however few match |
+| Availability | Newer: not yet enabled on every platform or subscription | Every subscription |
+| Hosts returned | Hosts last scanned in a 12-month window per call | All hosts |
+
+With `--vm-api auto` (the default), `plan` tries the new API first. If it is not available (for example the
+platform answers 404 or 403), `plan` says so in the log and uses the classic API. Nothing needs to change on your
+side. `./run.sh check` shows which one `plan` will use (`VMDR new detection API`: `OK` or `WARN`).
+
+Things to know about the new API:
+
+- **Scan-date window.** It returns only hosts whose last scan falls in a date window of at most 12 months. `plan`
+  reads the last 12 months by default; `--scan-years N` reads N windows back, one call each. `--days` above 365
+  raises it to match, and `--days 0` (all evidence) reads 5 years. With the default `--days 30`, a host last scanned
+  more than 12 months ago has no recent evidence, so the window loses nothing.
+- **Results text.** It returns QID 48288 results without blank lines. `plan` reads both formats and rates each MCP
+  server the same way.
+- **`--save-xml` and `--from-xml`** keep working: pages from the new API are saved in the classic XML layout.
+- **`--ids` / `--ips` together with `--tags`** use the classic API: the new API returns hosts that match *either*
+  the IDs or the tags, while the classic API narrows the IDs by the tags.
+- **If the new API fails mid-run**, `plan` logs the error and reads everything again through the classic API.
+- **Long runs.** Gateway login tokens last 4 hours. `plan` logs in again by itself after 3 hours, or at once if the
+  gateway refuses the token, so a long read on a large subscription does not stop half way.
+- **`--vm-api new`** stops with an error instead of falling back, for testing. **`--vm-api classic`** always uses
+  the classic API.
 
 ## Troubleshooting
 
@@ -264,6 +306,8 @@ Each `plan` writes a new CSV, so earlier runs are kept.
 | `Not a terminal` | Add `-y` when running `apply` from a script |
 | `No MCP servers with recent evidence` | Nothing found in the last 30 days for what your user can see |
 | `no answer in 900s` | Qualys took too long on one page. Set `QUALYS_API_TIMEOUT=1800`, or narrow the run with `--tags` / `--ids` |
+| `new host detection API not available here (...) - using the classic VM API` | Informational: `plan` carries on with the classic API. Use `--vm-api classic` to skip the try |
+| `new host detection API not usable on this platform / subscription` | Only with `--vm-api new`. Run without it (or with `--vm-api classic`) |
 | `the plan is INCOMPLETE - N evidence batch(es) could not be read` | Run `plan` again (a later run often succeeds), or split it with `--tags` |
 
 For support, send the `_run.log` file (it starts with the tool version). It has no credentials, but it does contain host names and IP addresses.
@@ -286,5 +330,5 @@ For support, send the `_run.log` file (it starts with the tool version). It has 
 
 Yash Jhunjhunwala (Lead SME, Cloud Security)
 Project: mcp-to-totalai
-Last updated: 18 December 2026
+Last updated: 21 December 2026
 

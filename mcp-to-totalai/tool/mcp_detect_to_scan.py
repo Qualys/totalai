@@ -54,7 +54,7 @@ import mcp_scan_prep as prep                      # noqa: E402  VM detection pag
 import mcp_evidence as mev                        # noqa: E402  processes/containers/ports/CSAM/appliances
 from server import totalai                        # noqa: E402  TotalAI asset create + scan launch
 
-__version__ = "1.3.1"                             # semver; every change gets a CHANGELOG.md entry
+__version__ = "1.4.0"                             # semver; every change gets a CHANGELOG.md entry
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 AI_QIDS_FILES = (os.path.join(_HERE, "ai_ig_qids.json"),                       # shipped with the script
@@ -421,16 +421,135 @@ def wait_scans(gw, tok, results, timeout, every=60):
 
 
 # ================================================================ candidates
-def fetch(a, api, auth):
+def found_since(a):
+    """--days N (default 30) -> 'YYYY-MM-DDTHH:MM:SSZ' N days ago: Qualys returns only detections found since then
+    (classic detection_processed_after / new detectionUpdatedDateTime.after). --days 0 -> None (no limit)."""
+    days = getattr(a, "days", 0) or 0
+    return (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ") if days > 0 else None
+
+
+def found_label(a):
+    return f"detected in the last {a.days} day(s)" if found_since(a) else "detected at any time"
+
+
+def hld_target(a, ids=None):
+    """The new API's hostTarget for this run: host IDs, IPs, tags (any of them), or every host (asset group All)."""
+    t = {}
+    if ids:
+        t["hostIds"] = [int(i) for i in ids]
+    elif a.ips:
+        t["ip"] = {"addresses": a.ips}
+    tags = [x.strip() for x in (getattr(a, "tags", None) or "").split(",") if x.strip()]
+    if tags:
+        t["tag"] = {"selectBy": "NAME", "includedNames": tags, "includedJoin": "ANY"}
+    return t or {"assetGroup": {"agTitles": ["All"]}}
+
+
+def scan_years(a):
+    """12-month scan-date windows the new API reads: --scan-years, raised to cover --days (--days 0 = all: 5 years)."""
+    days = getattr(a, "days", 0) or 0
+    need = -(-days // (prep.HLD_WINDOW_DAYS - 1)) if days else 5
+    return max(getattr(a, "scan_years", 1) or 1, need)
+
+
+def fetch_hld(a, gw, tok, ids):
+    """fetch() through the new host detection API -> (48288 pages, evidence pages) in the classic XML layout, or
+    raises prep.HLDUnavailable."""
+    qids = [prep.QID_SERVER] + [int(q) for q in mev.EVIDENCE_QIDS.split(",")]
+    years = scan_years(a)
+    if a.ips or ids:
+        scope_ids = ids
+    else:
+        log(f"[1/6] hosts with QID {prep.QID_SERVER} or any AI/MCP IG QID ({'tags ' + a.tags if a.tags else 'all hosts'}"
+            f", scanned in the last {years * 12} months, {found_label(a)}) - new host detection API, IDs only")
+        scope_ids = sorted(host_ids(prep.hld_detections(gw, tok, {
+            "hostTarget": hld_target(a), "qidFilter": {"selectBy": "QIDS", "includeQids": [int(q) for q in ai_qids()]},
+            "showIgs": True, "showResults": False}, "ai-hosts", a.save_xml, years,
+            found_since=found_since(a))), key=int)
+        log(f"      {len(scope_ids)} host(s)")
+        if not scope_ids:
+            return [], []
+    log(f"[2/6] QID {prep.QID_SERVER} results, processes, containers, listening ports and network-scan ports" +
+        (f" for {len(scope_ids)} host(s)" if scope_ids else f" (IPs {a.ips})"))
+    body = {"qidFilter": {"selectBy": "QIDS", "includeQids": qids}, "showIgs": True, "showResults": True,
+            "showAssetId": True, "hostMetadata": "all"}
+    if not scope_ids:
+        pages = prep.hld_detections(gw, tok, dict(body, hostTarget=hld_target(a)), "detections", a.save_xml, years,
+                                    found_since=found_since(a))
+        return hints_hld(a, gw, tok, ids, body, years, pages), pages
+    pages, step = [], 1000
+    n = -(-len(scope_ids) // step)
+    for k in range(0, len(scope_ids), step):
+        label = f"detections {k // step + 1}/{n}"
+        try:
+            pages += prep.hld_detections(gw, tok, dict(body, hostTarget={"hostIds": [int(i) for i in scope_ids[k:k + step]]},
+                                                       assetsPerPage=step), label, a.save_xml, years,
+                                       found_since=found_since(a))
+        except (prep.VMApiError, prep.HLDUnavailable) as e:
+            FAILED.append(f"{label} (hosts {k + 1}-{min(k + step, len(scope_ids))}): {e}")
+            err(f"  {label} FAILED, skipped - its hosts have no evidence in this plan: {e}")
+    return hints_hld(a, gw, tok, ids, body, years, pages), pages
+
+
+def hints_hld(a, gw, tok, ids, body, years, pages):
+    """QID 48288 at any date (new API), for MCP paths only. Without --days the evidence pages already have it."""
+    if not found_since(a):
+        return pages
+    log(f"      QID {prep.QID_SERVER} at any date, for MCP paths only (confirmed still needs one in the last "
+        f"{a.days} day(s))")
+    try:
+        q = prep.hld_detections(gw, tok, dict(body, hostTarget=hld_target(a, ids),
+                                              qidFilter={"selectBy": "QIDS", "includeQids": [prep.QID_SERVER]}),
+                                "mcp-path-hints", a.save_xml, years)
+        hids = sorted(host_ids(q), key=int)
+        if not hids:
+            return q
+        evq = [int(x) for x in mev.CONTAINER_QIDS]
+        return q + prep.hld_detections(gw, tok, dict(body, hostTarget={"hostIds": [int(h) for h in hids]},
+                                                     qidFilter={"selectBy": "QIDS", "includeQids": evq}),
+                                       "mcp-path-hints-containers", a.save_xml, years)
+    except (prep.VMApiError, prep.HLDUnavailable) as e:
+        FAILED.append(f"mcp-path-hints: {e}")
+        err(f"  mcp-path-hints FAILED - using QID {prep.QID_SERVER} from the last {a.days} day(s) only: {e}")
+        return pages
+
+
+def fetch(a, api, auth, gw=None, tok=None):
     """-> (48288 pages, evidence pages)"""
     if a.from_xml:
         pages = [open(x, "rb").read() for x in a.from_xml]
         return pages, pages                       # parsers pick the QIDs they need
     ids = [i.strip() for i in a.ids.split(",") if i.strip()] if a.ids else None
+    if ids and not all(i.isdigit() for i in ids):
+        sys.exit(f"--ids takes numeric VM host IDs, comma-separated: {', '.join(i for i in ids if not i.isdigit())}")
+    use_new = getattr(a, "vm_api", "auto") != "classic" and gw and tok
+    if use_new and (ids or a.ips) and getattr(a, "tags", None):
+        # the new API's host target is "any of" (host IDs OR tags); the classic API narrows IDs/IPs BY the tags
+        if a.vm_api == "new":
+            sys.exit("--vm-api new cannot combine --ids / --ips with --tags (the new API would return hosts matching "
+                     "either); drop one of them, or use --vm-api classic")
+        log("      --ids / --ips with --tags: using the classic VM API (the new API cannot narrow IDs by tag)")
+        use_new = False
+    if use_new:
+        try:
+            return fetch_hld(a, gw, tok, ids)
+        except prep.HLDUnavailable as e:
+            if a.vm_api == "new":
+                sys.exit(f"new host detection API not usable on this platform / subscription: {e}\n"
+                         f"run again without --vm-api new (or with --vm-api classic)")
+            log(f"      new host detection API not available here ({e}) - using the classic VM API")
+        except prep.VMApiError as e:
+            if a.vm_api == "new":
+                sys.exit(f"new host detection API failed: {e}\nrun again, or use --vm-api classic")
+            err(f"      new host detection API failed ({e}) - using the classic VM API instead")
     scope = f"IPs {a.ips}" if a.ips else (f"{len(ids)} host id(s)" if ids else "whole subscription")
     vs = vm_scope(a)
     if vs:
         scope += f", tags {vs['tag_set_include']}"
+    scope += f", {found_label(a)}"
+    tag_scope = vs
+    if found_since(a):                            # only detections found in the --days window
+        vs = dict(vs, detection_processed_after=found_since(a))
     # The detection API reads every host in scope on each call, however few match (a whole large subscription can take
     # hours per call). So the whole subscription is read ONCE, for host IDs only (no RESULTS, ~20x less data); QID
     # 48288 results and the evidence are then read together, limited to those host IDs.
@@ -450,7 +569,18 @@ def fetch(a, api, auth):
         (f" for {len(scope_ids)} host(s)" if scope_ids else f" ({scope})"))
     pages = detections(api, auth, qids, "detections", a.save_xml, ids=scope_ids,
                        ips=a.ips if not scope_ids else None, scope=vs, fatal=False)
-    return pages, pages                           # parsers pick the QIDs they need
+    if not found_since(a):
+        return pages, pages                       # parsers pick the QIDs they need
+    # QID 48288 at any date, for MCP paths only (a confirmed server still needs one in the --days window)
+    log(f"      QID {prep.QID_SERVER} at any date, for MCP paths only (confirmed still needs one in the last "
+        f"{a.days} day(s))")
+    hints = detections(api, auth, str(prep.QID_SERVER), "mcp-path-hints", a.save_xml, ids=ids, ips=a.ips,
+                       scope=tag_scope, fatal=False)
+    hids = sorted(host_ids(hints), key=int)
+    if hids:
+        hints += detections(api, auth, ",".join(mev.CONTAINER_QIDS), "mcp-path-hints-containers", a.save_xml, ids=hids,
+                            fatal=False)
+    return (hints or pages), pages
 
 
 def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list, scanner_lookup=None):
@@ -458,6 +588,8 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
     scanner_lookup(hosts, apps) -> {host_id: which scanner last scanned it}"""
     hosts = host_details(det_pages + ev_pages)
     ev = mev.collect(ev_pages)
+    # with --days, det_pages = QID 48288 at any date + the containers of those hosts (for MCP paths only)
+    ev_paths = ev if det_pages is ev_pages else mev.collect(det_pages)
     det_rows = [r for r in prep.parse(det_pages) if r["qid"] == prep.QID_SERVER] if det_pages else []
     d48 = {}
     for r in det_rows:
@@ -478,7 +610,7 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
         rpath = url_parts(best.get("url"))[3] if best else ""
         if not rpath or rpath == "/":
             continue
-        for c in ev.get(dh, empty)["containers"]:
+        for c in ev_paths.get(dh, empty)["containers"]:
             for hp, cp in c["pub"]:
                 if hp == port:
                     image_path.setdefault((c["image"], cp), (rpath, (best.get("last_found") or "")[:10], dh))
@@ -891,6 +1023,13 @@ def build_parser():
     sp.add_argument("--tags", metavar="TAG[,TAG]",
                     help="only hosts with any of these Qualys asset tags (names, comma-separated); combines with "
                          "--ids / --ips. Use it to split a large subscription into smaller runs")
+    sp.add_argument("--vm-api", choices=["auto", "new", "classic"], default="auto",
+                    help=adv("VMDR host detection API: auto (default) uses the new JSON API when the subscription has "
+                             "it and falls back to the classic XML API; new = fail if it is missing; classic = always "
+                             "the classic API"))
+    sp.add_argument("--scan-years", type=int, default=1, choices=range(1, 6), metavar="N",
+                    help=adv("new API only: read hosts last scanned in the past N years, one 12-month window per "
+                             "call (default 1; raised automatically to cover --days)"))
     sp.add_argument("--min-confidence", choices=["confirmed", "likely", "potential"], default="likely",
                     help="lowest confidence to plan as create (default likely); lower ones are listed as skip")
     sc = sp.add_mutually_exclusive_group()
@@ -899,7 +1038,8 @@ def build_parser():
     sc.add_argument("--scanner-tag", metavar="TAG", help="any appliance with this tag, for every internal MCP server")
     sp.add_argument("--api", help=adv("VM API server URL (private cloud platform, with --gateway)"))
     sp.add_argument("--gateway", help=adv("gateway URL (private cloud platform, with --api)"))
-    sp.add_argument("--days", type=int, default=30, help=adv("evidence from the last N days (default 30, 0 = all)"))
+    sp.add_argument("--days", type=int, default=30,
+                    help=adv("only detections found in the last N days, filtered by Qualys (default 30, 0 = all)"))
     sp.add_argument("--scanner", choices=["auto", "EXTERNAL", "INTERNAL"], default="auto",
                     help=adv("auto (default): EXTERNAL for public hosts, INTERNAL for private ones"))
     sp.add_argument("--no-csam", action="store_true", help=adv("troubleshooting: skip the CSAM lookup"))
@@ -1022,7 +1162,8 @@ def cmd_plan(a, stem):
     if a.appliance or a.scanner_tag:                  # check the flag before the (slow) VMDR fetch
         finalize_scanners(gw, tok, [dict(action="skip", scanner_type="INTERNAL", warning="")], None,
                           f"{stem}_appliances.csv", appliance=a.appliance, scanner_tag=a.scanner_tag)
-    det_pages, ev_pages = fetch(a, api, basic)
+    # the VMDR reads can run for hours on a large subscription: the token renews itself (before 4 hours, and on 401)
+    det_pages, ev_pages = fetch(a, api, basic, gw, prep.GatewayToken(lambda: mint_jwt(gw, user, pw), tok))
     tok = mint_jwt(gw, user, pw)                      # fresh token after the fetch
     csam_lookup = None
     if not a.no_csam:
@@ -1230,6 +1371,14 @@ def cmd_check(a, stem=None):
     else:
         tok = r.decode().strip()
         report("OK", "gateway login", "token issued")
+        try:
+            prep.hld_detections(gw, tok, {"hostTarget": {"assetGroup": {"agTitles": ["All"]}}, "assetsPerPage": 1,
+                                          "qidFilter": {"selectBy": "QIDS", "includeQids": [prep.QID_SERVER]},
+                                          "showIgs": True}, "new host detection API", max_pages=1)
+            report("OK", "VMDR new detection API", "available - plan uses it (faster)")
+        except (prep.HLDUnavailable, prep.VMApiError) as e:
+            report("WARN", "VMDR new detection API", f"not available ({str(e)[:120]})",
+                   "optional: plan falls back to the classic VMDR API (slower on large subscriptions)")
         ok, r = _probe(urllib.request.Request(
             gw.rstrip("/") + "/rest/2.0/search/am/asset?pageSize=1", method="POST",
             data=json.dumps({"filters": [{"field": "asset.id", "operator": "EQUALS", "value": "0"}]}).encode(),

@@ -17,6 +17,30 @@ To upgrade, replace the whole folder but keep your `.env` and `out/`.
 
 ---
 
+## 1.4.0 (2026-12-21)
+
+Uses the new VMDR host detection API when your subscription has it: several times faster. The CSV and the commands
+are unchanged; existing CSVs keep working.
+
+- `plan` reads host detections through the new JSON host detection API (`/vmrs/api/1.0/host/list/detections` on the
+  gateway, up to 10,000 hosts per page) and falls back to the classic API automatically when it is not available.
+  New options: `--vm-api auto|new|classic` and `--scan-years N`. See README → VMDR detection API.
+- `--days` (default 30) is now applied by Qualys, on both APIs: only detections found in the last N days are
+  downloaded (classic `detection_processed_after`, new API `detectionUpdatedDateTime`), so `plan` reads far less
+  data. QID 48288 at any date, plus the containers of the hosts that have it, is still read for MCP paths only, so
+  the CSV is the same as before. `--days 0` reads everything.
+- `check` reports whether the new API is available.
+- `--ids` / `--ips` combined with `--tags` use the classic API (the new API would widen the scope to hosts matching
+  either). `--ids` must be numeric host IDs.
+- New-API client hardening: next pages are followed only on the same gateway over https, a slow later page ends with
+  a clear timeout message, control characters in probe replies no longer break parsing, and a failure is reported as
+  a failure (not as "not available") before falling back.
+- The gateway login token renews itself during the VMDR reads (after 3 hours, or on HTTP 401), so a read that runs
+  longer than the token's 4-hour life no longer fails.
+- MCP probe results are read the same way whether or not the results text keeps its blank lines (the new API drops
+  them), so both APIs give the same confidence for every MCP server.
+- `--save-xml` / `--from-xml` keep working: pages from the new API are saved in the classic XML layout.
+
 ## 1.3.1 (2026-12-18)
 
 Faster on large subscriptions. The CSV, commands and options are unchanged.
