@@ -191,6 +191,162 @@ def vm_detections(api, auth, params, what, save_dir=None, fatal=True):
         nxt = w.text if w is not None and w.text else None
     return pages
 
+# ================================================================ new host detection API (JSON, through the gateway)
+# POST {gateway}/vmrs/api/1.0/host/list/detections - the newer, JSON host detection API. It answers the same
+# questions several times faster and takes up to 10,000 hosts per page, so a whole subscription is usually one call.
+# Not every subscription has it yet: when it is missing the caller falls back to the classic API above.
+# Its pages are converted to the classic XML layout, so the parsers, --save-xml and --from-xml work unchanged.
+HLD_PATH = "/vmrs/api/1.0/host/list/detections"
+HLD_PAGE = 10000                                  # hosts per page (the API maximum)
+# The new API only returns hosts whose last scan falls inside a scan-date window (6 months when none is given, at
+# most 12 months per request), so a run walks back one 12-month window at a time.
+HLD_WINDOW_DAYS = 365
+
+
+class HLDUnavailable(RuntimeError):
+    """The new host detection API is not enabled for this subscription / user (fall back to the classic API)."""
+
+
+def _hld_error(raw):
+    try:
+        d = json.loads(raw)
+        return f"{d.get('errorCode', '')} {'; '.join(d.get('errors') or [])}".strip() or raw[:300].decode(errors="replace")
+    except (ValueError, AttributeError):
+        return raw[:300].decode(errors="replace") if isinstance(raw, bytes) else str(raw)[:300]
+
+
+def _hld_open(req, what):
+    """One new-API request -> parsed JSON. 404/405/403 = not available here (HLDUnavailable); 429 / 409 / 5xx are
+    retried by _open; a timeout raises _Timeout so the caller can ask for a smaller page."""
+    try:
+        with urllib.request.urlopen(req, timeout=API_TIMEOUT) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        if e.code in (403, 404, 405, 501):
+            raise HLDUnavailable(f"HTTP {e.code} {_hld_error(raw)}") from None
+        if e.code in (409, 429, 500, 502, 503, 504):
+            raw = _open(urllib.request.Request(req.full_url, data=req.data, method=req.get_method(),
+                                               headers=dict(req.header_items())),
+                        API_TIMEOUT, what, retry_timeouts=False, fatal=False)
+        else:
+            raise VMApiError(f"{what}: HTTP {e.code} {_hld_error(raw)}") from None
+    except RETRYABLE as e:
+        if _timed_out(e):
+            raise _Timeout() from None
+        raw = _open(urllib.request.Request(req.full_url, data=req.data, method=req.get_method(),
+                                           headers=dict(req.header_items())),
+                    API_TIMEOUT, what, retry_timeouts=False, fatal=False)
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        raise VMApiError(f"{what}: not JSON: {raw[:200]!r}") from None
+    if str(d.get("status", "success")).lower() != "success":
+        raise VMApiError(f"{what}: {_hld_error(raw)}")
+    return d
+
+
+def _x(parent, tag, value):
+    if value not in (None, "", [], {}):
+        ET.SubElement(parent, tag).text = str(value)
+
+
+def hld_to_xml(d, seen=None):
+    """One new-API page -> the classic HOST_LIST_VM_DETECTION_OUTPUT XML (only the fields this tool reads).
+    Like the classic API, hosts with no matching detection are left out; so are host IDs already in `seen`."""
+    root = ET.Element("HOST_LIST_VM_DETECTION_OUTPUT")
+    hl = ET.SubElement(ET.SubElement(root, "RESPONSE"), "HOST_LIST")
+    for h in (d.get("hostListDetections") or {}).get("hostList") or []:
+        dets = h.get("detectionList") or []
+        if not dets or (seen is not None and str(h.get("id")) in seen):
+            continue
+        if seen is not None:
+            seen.add(str(h.get("id")))
+        he = ET.SubElement(hl, "HOST")
+        for tag, key in (("ID", "id"), ("ASSET_ID", "assetId"), ("IP", "ip"), ("TRACKING_METHOD", "trackingMethod"),
+                         ("OS", "os"), ("DNS", "dns"), ("NETBIOS", "netbios"), ("CLOUD_PROVIDER", "cloudProvider"),
+                         ("CLOUD_SERVICE", "cloudService"), ("CLOUD_RESOURCE_ID", "cloudResourceId"),
+                         ("LAST_SCAN_DATETIME", "lastScanDatetime"), ("LAST_VM_SCANNED_DATE", "lastVmScannedDate")):
+            _x(he, tag, h.get(key))
+        md = h.get("metadata")
+        for m in (md if isinstance(md, list) else [md] if md else []):
+            me = ET.SubElement(ET.SubElement(he, "METADATA"), (m.get("type") or "CLOUD").upper())
+            for at in m.get("attributes") or []:
+                ae = ET.SubElement(me, "ATTRIBUTE")
+                _x(ae, "NAME", at.get("name")); _x(ae, "VALUE", at.get("value"))
+        dl = ET.SubElement(he, "DETECTION_LIST")
+        for det in dets:
+            de = ET.SubElement(dl, "DETECTION")
+            for tag, key in (("UNIQUE_VULN_ID", "uniqueVulnId"), ("QID", "qid"), ("TYPE", "type"),
+                             ("SEVERITY", "severity"), ("PORT", "port"), ("PROTOCOL", "protocol"), ("SSL", "ssl"),
+                             ("STATUS", "status"), ("FIRST_FOUND_DATETIME", "firstFoundDatetime"),
+                             ("LAST_FOUND_DATETIME", "lastFoundDatetime"), ("RESULTS", "results")):
+                _x(de, tag, det.get(key))
+    return ET.tostring(root, encoding="utf-8")
+
+
+def hld_windows(days, now=None):
+    """Contiguous scan-date windows (after, before) as UTC timestamps, newest first, each 364 days, covering the last
+    `days` days (at least one window). The first ends a minute ago: the API refuses a 'before' in the future.
+    Neighbouring windows share their boundary second; hld_detections drops a host it has already returned."""
+    now = (time.time() if now is None else now) - 60
+    span = (HLD_WINDOW_DAYS - 1) * 86400
+    n = max(1, -(-int(days or 0) // (HLD_WINDOW_DAYS - 1)))
+    ts = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+    return [(ts(now - (i + 1) * span), ts(now - i * span)) for i in range(n)]
+
+
+def hld_detections(gateway, token, body, what, save_dir=None, years=1, max_pages=0, found_since=None):
+    """New host detection API: POST the request body, follow nextPageRef, once per 12-month scan-date window.
+    -> list of classic-XML pages. Raises HLDUnavailable when the API is not there, VMApiError when a call fails.
+    A first page that times out is asked for again with half the hosts per page.
+    found_since (UTC 'YYYY-MM-DDTHH:MM:SSZ'): only detections found since then (detectionUpdatedDateTime.after, the
+    new API's name for the classic detection_processed_after)."""
+    url = gateway.rstrip("/") + HLD_PATH
+    hdr = {"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "application/json",
+           "User-Agent": UA}
+    pages, seen = [], set()
+    wins = hld_windows(years * (HLD_WINDOW_DAYS - 1))
+    for wi, (after, before) in enumerate(wins):
+        per = int(body.get("assetsPerPage") or HLD_PAGE)
+        label = what + (f" [{after}..{before}]" if len(wins) > 1 else "")
+        while True:
+            df = {"scanDateTime": {"after": after, "before": before}}
+            if found_since:
+                df["detectionUpdatedDateTime"] = {"after": found_since}
+            b = dict(body, assetsPerPage=per, dateFilter=df)
+            t0 = time.time()
+            try:
+                d = _hld_open(urllib.request.Request(url, method="POST", data=json.dumps(b).encode(), headers=hdr),
+                              label)
+                break
+            except _Timeout:
+                if per <= MIN_PAGE * 10:
+                    raise VMApiError(f"{label}: no answer in {API_TIMEOUT}s - set QUALYS_API_TIMEOUT higher, or "
+                                     f"narrow the run with --tags / --ids / --ips") from None
+                per = max(MIN_PAGE * 10, per // 2)
+                log(f"  {label}: no answer in {API_TIMEOUT}s, asking for {per} hosts per page")
+        n = 0
+        while True:
+            n += 1
+            body_xml = hld_to_xml(d, seen)
+            pages.append(body_xml)
+            total = d.get("totalPages") or "?"
+            hosts = (d.get("hostListDetections") or {}).get("hostList") or []
+            log(f"  {label} page {n}/{total}: {sum(1 for h in hosts if h.get('detectionList'))} host(s) with "
+                f"detections of {len(hosts)} in scope, {time.time() - t0:.0f}s")
+            if save_dir:
+                os.makedirs(save_dir, exist_ok=True)
+                slug = re.sub(r"\W+", "_", what)
+                open(os.path.join(save_dir, f"{slug}_w{wi + 1}_{n}.xml"), "wb").write(body_xml)
+            nxt = d.get("nextPageRef")
+            if not nxt or (max_pages and n >= max_pages):
+                break
+            t0 = time.time()
+            d = _hld_open(urllib.request.Request(nxt, headers=hdr), label)
+    return pages
+
+
 def list_flagged_hosts(api, auth, qids, save_dir=None):
     """Step 1: host IDs with an open detection for the QIDs (no RESULTS text)."""
     pages = vm_detections(api, auth, {
@@ -225,15 +381,32 @@ def qualys_label(first_line, port):
         return "DETECTED"
     return ""
 
+HEADER_LINE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[ \t]?[^\n]*")
+SSE_FIELD = re.compile(r"(event|data|id|retry):")   # server-sent event fields (lowercase by spec), not headers
+
+
+def header_block(text):
+    """text that starts with HTTP header lines -> (headers, rest). The headers end at the first blank line or at the
+    first line that is not a header (an SSE field such as 'event:' or 'data:' is not one): the classic detection API
+    keeps the blank line, the new one drops it."""
+    lines = text.split("\n")
+    i = 1 if lines and not lines[0].strip() else 0     # the newline right after the request / status line
+    start = i
+    while i < len(lines) and lines[i].strip() and HEADER_LINE.fullmatch(lines[i].rstrip("\r")) and \
+            not SSE_FIELD.match(lines[i]):
+        i += 1
+    headers = "\n".join(lines[start:i])
+    while i < len(lines) and not lines[i].strip():     # the blank line(s) after the headers, if any
+        i += 1
+    return headers, "\n".join(lines[i:])
+
+
 def split_probe(r):
     """-> (method, path, host_header, response_text) for a network probe."""
     m = re.search(r"^(GET|POST|PUT|OPTIONS|HEAD) (\S+) HTTP/[\d.]+$", r, re.M)
     if not m:
         return "", "/", "", r
-    rest = r[m.end():]
-    hdr_end = re.search(r"\n[ \t]*\n", rest)
-    headers = rest[:hdr_end.start()] if hdr_end else rest
-    after = rest[hdr_end.end():] if hdr_end else ""
+    headers, after = header_block(r[m.end():])
     host = (re.search(r"^Host:\s*(\S+)", headers, re.M | re.I) or [None, ""])[1]
     clen = re.search(r"^Content-Length:\s*(\d+)", headers, re.M | re.I)
     if clen:  # skip our own request body so it is never mistaken for a reply
@@ -252,8 +425,9 @@ def classify_probe(r, ip, port, ssl):
     st = re.search(r"^HTTP/\d(?:\.\d)? \d{3}", resp, re.M)
     if st:
         reply = resp[st.start():]
-        he = re.search(r"\n[ \t\r]*\n", reply)
-        hdrs, body = (reply[:he.start()], reply[he.end():]) if he else (reply, "")
+        status_line, _, rest = reply.partition("\n")
+        hdrs, body = header_block(rest)
+        hdrs = status_line + "\n" + hdrs
     else:
         hdrs, body = "", resp
     # our own request reflected back in the BODY (JSON echo servers, PHP var_dump / IIS ALL_HTTP pages, error pages

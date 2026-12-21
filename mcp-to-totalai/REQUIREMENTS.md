@@ -60,7 +60,7 @@ It needs access to:
 | Module | Permission (as Qualys names it) | APIs used | Commands |
 |---|---|---|---|
 | Login | API access (above) | `POST {gateway}/auth` | all |
-| VMDR | Module access + user role **API** checkbox (a Reader is enough) | `/api/6.0/fo/asset/host/vm/detection/`, `/api/4.0/fo/scan/?action=list`, `/api/3.0/fo/appliance/?action=list` | check, plan |
+| VMDR | Module access + user role **API** checkbox (a Reader is enough) | `/api/6.0/fo/asset/host/vm/detection/`, `/api/4.0/fo/scan/?action=list`, `/api/3.0/fo/appliance/?action=list`, and on the gateway `POST /vmrs/api/1.0/host/list/detections` (the new host detection API, used when available) | check, plan |
 | CSAM | Module access + **API Access** | `POST /rest/2.0/search/am/asset` | check, plan |
 | TotalAI (read) | **TotalAI UI Access** (the **TA Reader** role has it) | `POST /tai/api/1.1/asset/search`, `GET /tai/api/1.1/scan/{id}`, `POST /tas/rest/appliance/1.0/search` | check, plan, apply, status |
 | TotalAI (write) | Creating MCP assets and **TotalAI Scan Launch**: the **TA Manager** role has both; TA Reader has neither | `POST /tai/api/1.1/asset/`, `POST /tai/api/1.1/scan/launch` | apply |

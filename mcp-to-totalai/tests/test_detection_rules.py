@@ -279,5 +279,177 @@ class FetchCalls(unittest.TestCase):
         self.assertTrue(all("48288" in c["qids"].split(",") and c["show_results"] == "1" for c in scoped))
 
 
+def collapse(text):
+    """RESULTS as the new host detection API returns it: blank lines removed."""
+    import re
+    return re.sub(r"\n[ \t]*\n+", "\n", text)
+
+
+class NewDetectionApi(unittest.TestCase):
+    """The new JSON host detection API: same verdicts from its (blank-line-free) RESULTS, classic XML layout."""
+    CASES = [
+        ("POST", "/mcp", 'HTTP/1.1 200 OK\nContent-Type: application/json\n\n{"jsonrpc":"2.0","id":1,"result":'
+                         '{"protocolVersion":"2025-06-18","serverInfo":{"name":"S","version":"1"}}}'),
+        ("GET", "/sse", "event: endpoint\ndata: /messages/?session_id=ab12cd\n\n"),
+        ("GET", "/sse", "HTTP/1.1 200 OK\nContent-Type: text/event-stream\n\nevent: endpoint\ndata: /message\n\n-CR-"),
+        ("POST", "/mcp", 'HTTP/1.1 406 Not Acceptable\n\n{"jsonrpc":"2.0","error":{"code":-32000,"message":"Not '
+                         'Acceptable: Client must accept both application/json and text/event-stream"},"id":null}'),
+        ("GET", "/", '<!DOCTYPE html>\n<html><body>MCP-Protocol-Version: 2025-06-18</body></html>'),
+        ("GET", "/", "HTTP/1.1 200 OK\nContent-Type: text/html\n\n<html><body>welcome</body></html>"),
+        ("POST", "/mcp", 'HTTP/1.1 401 Unauthorized\nWWW-Authenticate: Bearer resource_metadata="https://x/.well-known/'
+                         'oauth-protected-resource/mcp"\n\n{"error":"invalid_token"}'),
+    ]
+
+    def test_collapsed_results_same_verdict(self):
+        for method, path, resp in self.CASES:
+            full = results(resp, method=method, path=path)
+            with self.subTest(path=path, resp=resp[:40]):
+                self.assertEqual(prep.classify_probe(collapse(full), "10.0.0.5", "8000", False),
+                                 prep.classify_probe(full, "10.0.0.5", "8000", False))
+
+    def test_sse_fields_are_not_request_headers(self):
+        r = collapse(results("event: endpoint\ndata: /message?sessionId=x\n\n-CR-", method="GET", path="/sse"))
+        self.assertEqual(prep.classify_probe(r, "10.0.0.5", "8000", False)["verdict"], "definitive")
+
+    def test_json_page_to_classic_xml(self):
+        import xml.etree.ElementTree as ET
+        page = {"hostListDetections": {"hostList": [
+            {"id": "11", "ip": "10.0.0.5", "assetId": 99, "dns": "h1", "cloudProvider": "AWS",
+             "metadata": {"type": "ec2", "attributes": [{"name": "region", "value": "us-east-1"}]},
+             "detectionList": [{"qid": 48288, "port": 8000, "results": "x", "lastFoundDatetime": "2026-12-01T00:00:00Z"}]},
+            {"id": "12", "ip": "10.0.0.6", "detectionList": []}]}}
+        seen = set()
+        root = ET.fromstring(prep.hld_to_xml(page, seen))
+        hosts = list(root.iter("HOST"))
+        self.assertEqual([h.findtext("ID") for h in hosts], ["11"])           # host without detections dropped
+        h = hosts[0]
+        self.assertEqual((h.findtext("ASSET_ID"), h.findtext("CLOUD_PROVIDER")), ("99", "AWS"))
+        self.assertEqual(h.find(".//ATTRIBUTE").findtext("VALUE"), "us-east-1")
+        d = h.find(".//DETECTION")
+        self.assertEqual((d.findtext("QID"), d.findtext("PORT"), d.findtext("RESULTS")), ("48288", "8000", "x"))
+        self.assertEqual(list(ET.fromstring(prep.hld_to_xml(page, seen)).iter("HOST")), [])   # same host, next window
+
+    def test_scan_windows_under_12_months_contiguous_not_future(self):
+        import datetime as dt, time
+        p = lambda x: dt.datetime.strptime(x, "%Y-%m-%dT%H:%M:%SZ")
+        now = time.time()
+        w = prep.hld_windows(3 * 364, now)
+        self.assertEqual(len(w), 3)
+        for after, before in w:
+            self.assertLessEqual((p(before) - p(after)).days, 364)
+        self.assertEqual([b for _, b in w[1:]], [a for a, _ in w[:-1]])
+        self.assertLess(p(w[0][1]), dt.datetime.utcfromtimestamp(now))          # the API refuses a future 'before'
+        self.assertGreater(p(w[0][1]), dt.datetime.utcfromtimestamp(now - 3600))  # but includes today's scans
+
+    def _args(self, **kw):
+        import types
+        return types.SimpleNamespace(**dict(dict(from_xml=None, ids=None, ips=None, tags=None, save_xml=None,
+                                                 vm_api="auto", scan_years=1, days=30), **kw))
+
+    def test_fetch_uses_new_api_then_host_ids(self):
+        import mcp_detect_to_scan as m2t
+        calls = []
+        host = b"<R><HOST><ID>7</ID></HOST><HOST><ID>8</ID></HOST></R>"
+        def fake(gw, tok, body, what, save_dir=None, years=1, max_pages=0, found_since=None):
+            calls.append(dict(body, _found=found_since))
+            return [host]
+        old_h, old_c = m2t.prep.hld_detections, m2t.prep.vm_detections
+        m2t.prep.hld_detections = fake
+        m2t.prep.vm_detections = lambda *a, **k: self.fail("classic API called")
+        try:
+            m2t.fetch(self._args(tags="Cloud Agent"), "https://api.example", "x", "https://gw.example", "tok")
+        finally:
+            m2t.prep.hld_detections, m2t.prep.vm_detections = old_h, old_c
+        self.assertEqual(len(calls), 4)
+        self.assertFalse(calls[0]["showResults"])
+        self.assertEqual(calls[0]["hostTarget"], {"tag": {"selectBy": "NAME", "includedNames": ["Cloud Agent"],
+                                                          "includedJoin": "ANY"}})
+        self.assertTrue(calls[1]["showResults"])
+        self.assertEqual(calls[1]["hostTarget"], {"hostIds": [7, 8]})
+        self.assertIn(48288, calls[1]["qidFilter"]["includeQids"])
+        self.assertTrue(all(c["_found"] for c in calls[:2]))         # --days 30: Qualys filters by found date
+        hint = calls[2]                                              # QID 48288 at any date, for MCP paths only
+        self.assertIsNone(hint["_found"])
+        self.assertEqual(hint["qidFilter"]["includeQids"], [48288])
+        self.assertEqual(hint["hostTarget"], calls[0]["hostTarget"])  # same tag scope as the run
+        cont = calls[3]                                              # containers of those hosts, any date
+        self.assertIsNone(cont["_found"])
+        self.assertEqual(cont["hostTarget"], {"hostIds": [7, 8]})
+        self.assertEqual(set(cont["qidFilter"]["includeQids"]), {int(q) for q in m2t.mev.CONTAINER_QIDS})
+
+    def test_no_hint_call_without_days(self):
+        import mcp_detect_to_scan as m2t
+        calls = []
+        old_h = m2t.prep.hld_detections
+        m2t.prep.hld_detections = lambda gw, tok, body, *a, **k: calls.append(body) or [b"<R><HOST><ID>7</ID></HOST></R>"]
+        try:
+            det, ev = m2t.fetch(self._args(days=0), "https://api.example", "x", "https://gw.example", "tok")
+        finally:
+            m2t.prep.hld_detections = old_h
+        self.assertEqual(len(calls), 2)
+        self.assertIs(det, ev)
+
+    def test_found_since_follows_days(self):
+        import mcp_detect_to_scan as m2t, datetime as dt
+        got = dt.datetime.strptime(m2t.found_since(self._args(days=30)), "%Y-%m-%dT%H:%M:%SZ")
+        self.assertAlmostEqual((dt.datetime.utcnow() - got).total_seconds(), 30 * 86400, delta=120)
+        self.assertIsNone(m2t.found_since(self._args(days=0)))
+
+    def test_new_api_request_body_and_paging(self):
+        import json
+        sent = []
+        pages = [{"status": "success", "totalPages": "2", "nextPageRef": "https://gw.example/next?p=2",
+                  "hostListDetections": {"hostList": [{"id": "1", "detectionList": [{"qid": 48288}]}]}},
+                 {"status": "success", "totalPages": "2",
+                  "hostListDetections": {"hostList": [{"id": "2", "detectionList": [{"qid": 48288}]}]}}]
+        def fake_open(req, what):
+            sent.append((req.get_method(), req.full_url, json.loads(req.data) if req.data else None))
+            return pages[len(sent) - 1]
+        old = prep._hld_open
+        prep._hld_open = fake_open
+        try:
+            out = prep.hld_detections("https://gw.example", "tok", {"hostTarget": {"hostIds": [1, 2]}}, "t",
+                                      found_since="2026-01-01T00:00:00Z")
+        finally:
+            prep._hld_open = old
+        self.assertEqual(len(out), 2)
+        self.assertEqual([m for m, _, _ in sent], ["POST", "GET"])              # page 2 = GET nextPageRef
+        df = sent[0][2]["dateFilter"]
+        self.assertEqual(df["detectionUpdatedDateTime"], {"after": "2026-01-01T00:00:00Z"})
+        self.assertIn("scanDateTime", df)
+
+    def test_classic_api_filters_by_found_date(self):
+        import mcp_detect_to_scan as m2t
+        classic = []
+        old_c = m2t.prep.vm_detections
+        m2t.prep.vm_detections = lambda api, auth, params, *a, **k: classic.append(params) or \
+            [b"<R><HOST><ID>7</ID></HOST><HOST><ID>8</ID></HOST></R>"]
+        try:
+            m2t.fetch(self._args(vm_api="classic"), "https://api.example", "x", "https://gw.example", "tok")
+            m2t.fetch(self._args(vm_api="classic", days=0), "https://api.example", "x", "https://gw.example", "tok")
+        finally:
+            m2t.prep.vm_detections = old_c
+        # --days 30: host scope + evidence filtered by found date; the 48288 path-hint call is not
+        self.assertEqual([("detection_processed_after" in c) for c in classic[:3]], [True, True, False])
+        self.assertEqual(classic[2]["qids"], "48288")
+        self.assertFalse(any("detection_processed_after" in c for c in classic[3:]))   # --days 0: no filter
+
+    def test_fetch_falls_back_to_classic(self):
+        import mcp_detect_to_scan as m2t
+        classic = []
+        def unavailable(*a, **k):
+            raise m2t.prep.HLDUnavailable("HTTP 404")
+        old_h, old_c = m2t.prep.hld_detections, m2t.prep.vm_detections
+        m2t.prep.hld_detections = unavailable
+        m2t.prep.vm_detections = lambda api, auth, params, *a, **k: classic.append(params) or [b"<R/>"]
+        try:
+            m2t.fetch(self._args(), "https://api.example", "x", "https://gw.example", "tok")
+            self.assertEqual(len(classic), 1)
+            with self.assertRaises(SystemExit):
+                m2t.fetch(self._args(vm_api="new"), "https://api.example", "x", "https://gw.example", "tok")
+        finally:
+            m2t.prep.hld_detections, m2t.prep.vm_detections = old_h, old_c
+
+
 if __name__ == "__main__":
     unittest.main()
