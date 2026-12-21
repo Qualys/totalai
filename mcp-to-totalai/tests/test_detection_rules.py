@@ -451,5 +451,130 @@ class NewDetectionApi(unittest.TestCase):
             m2t.prep.hld_detections, m2t.prep.vm_detections = old_h, old_c
 
 
+class NewDetectionApiErrors(unittest.TestCase):
+    """Error paths and input edge cases of the new host detection API client."""
+
+    def _args(self, **kw):
+        import types
+        return types.SimpleNamespace(**dict(dict(from_xml=None, ids=None, ips=None, tags=None, save_xml=None,
+                                                 vm_api="auto", scan_years=1, days=30), **kw))
+
+    def _page(self, dets, **extra):
+        return dict({"status": "success", "hostListDetections": {"hostList": [
+            {"id": "1", "ip": "10.0.0.5", "detectionList": dets}]}}, **extra)
+
+    def test_control_characters_still_valid_xml(self):
+        import xml.etree.ElementTree as ET
+        body = prep.hld_to_xml(self._page([{"qid": 48288, "port": 80, "results": "a\x1bb\x00c\ud800d"}]))
+        self.assertEqual(ET.fromstring(body).find(".//RESULTS").text, "abcd")
+
+    def test_ssl_boolean_becomes_classic_flag(self):
+        import xml.etree.ElementTree as ET
+        for v, want in ((True, "1"), ("true", "1"), (1, "1"), (False, "0"), ("0", "0")):
+            body = prep.hld_to_xml(self._page([{"qid": 48288, "port": 8443, "ssl": v, "results": "x"}]))
+            self.assertEqual(ET.fromstring(body).find(".//SSL").text, want, v)
+
+    def _paged(self, second):
+        calls = []
+        def fake_open(req, what):
+            calls.append(req.full_url)
+            if len(calls) == 1:
+                return self._page([{"qid": 48288}], nextPageRef=second)
+            raise prep._Timeout()
+        return calls, fake_open
+
+    def test_later_page_timeout_is_a_vm_api_error(self):
+        calls, fake = self._paged("https://gw.example/vmrs/next?p=2")
+        old = prep._hld_open
+        prep._hld_open = fake
+        try:
+            with self.assertRaises(prep.VMApiError):
+                prep.hld_detections("https://gw.example", "tok", {"hostTarget": {"hostIds": [1]}}, "t")
+        finally:
+            prep._hld_open = old
+        self.assertEqual(len(calls), 2)
+
+    def test_next_page_on_another_server_not_followed(self):
+        for nxt in ("https://evil.example/steal?p=2", "http://gw.example/vmrs/next?p=2", "file:///etc/passwd"):
+            calls, fake = self._paged(nxt)
+            old = prep._hld_open
+            prep._hld_open = fake
+            try:
+                with self.assertRaises(prep.VMApiError, msg=nxt):
+                    prep.hld_detections("https://gw.example", "tok", {"hostTarget": {"hostIds": [1]}}, "t")
+            finally:
+                prep._hld_open = old
+            self.assertEqual(len(calls), 1, nxt)                    # the token never went to it
+
+    def test_relative_next_page_is_resolved(self):
+        calls, fake = self._paged("/vmrs/api/1.0/host/list/detections?requestId=x&pageNumber=2")
+        old = prep._hld_open
+        prep._hld_open = fake
+        try:
+            with self.assertRaises(prep.VMApiError):                 # page 2 times out in this fake
+                prep.hld_detections("https://gw.example", "tok", {"hostTarget": {"hostIds": [1]}}, "t")
+        finally:
+            prep._hld_open = old
+        self.assertTrue(calls[1].startswith("https://gw.example/vmrs/"))
+
+    def test_http_404_means_unavailable_and_non_object_is_error(self):
+        import io, urllib.error
+        def raise_404(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b"{}"))
+        class R(io.BytesIO):
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+        old = prep.urllib.request.urlopen
+        try:
+            prep.urllib.request.urlopen = raise_404
+            with self.assertRaises(prep.HLDUnavailable):
+                prep._hld_open(prep.urllib.request.Request("https://gw.example/x"), "t")
+            prep.urllib.request.urlopen = lambda req, timeout=None: R(b"[1, 2]")
+            with self.assertRaises(prep.VMApiError):
+                prep._hld_open(prep.urllib.request.Request("https://gw.example/x"), "t")
+        finally:
+            prep.urllib.request.urlopen = old
+
+    def test_api_error_falls_back_in_auto_and_stops_with_new(self):
+        import mcp_detect_to_scan as m2t
+        classic = []
+        def broken(*a, **k):
+            raise m2t.prep.VMApiError("ai-hosts: HTTP 400 VMRS-5002 bad request")
+        old_h, old_c = m2t.prep.hld_detections, m2t.prep.vm_detections
+        m2t.prep.hld_detections = broken
+        m2t.prep.vm_detections = lambda api, auth, params, *a, **k: classic.append(params) or [b"<R/>"]
+        try:
+            m2t.fetch(self._args(), "https://api.example", "x", "https://gw.example", "tok")
+            self.assertEqual(len(classic), 1)
+            with self.assertRaises(SystemExit) as cm:
+                m2t.fetch(self._args(vm_api="new"), "https://api.example", "x", "https://gw.example", "tok")
+            self.assertIn("VMRS-5002", str(cm.exception))
+        finally:
+            m2t.prep.hld_detections, m2t.prep.vm_detections = old_h, old_c
+
+    def test_ids_or_ips_with_tags_use_classic(self):
+        """The new API's host target is host IDs OR tags; the classic API narrows the IDs by the tags."""
+        import mcp_detect_to_scan as m2t
+        classic = []
+        old_h, old_c = m2t.prep.hld_detections, m2t.prep.vm_detections
+        m2t.prep.hld_detections = lambda *a, **k: self.fail("new API called with --ids + --tags")
+        m2t.prep.vm_detections = lambda api, auth, params, *a, **k: classic.append(params) or [b"<R/>"]
+        try:
+            m2t.fetch(self._args(ids="7,8", tags="Prod"), "https://api.example", "x", "https://gw.example", "tok")
+            m2t.fetch(self._args(ips="10.0.0.1", tags="Prod"), "https://api.example", "x", "https://gw.example", "tok")
+            with self.assertRaises(SystemExit):
+                m2t.fetch(self._args(ids="7", tags="Prod", vm_api="new"), "https://api.example", "x",
+                          "https://gw.example", "tok")
+        finally:
+            m2t.prep.hld_detections, m2t.prep.vm_detections = old_h, old_c
+        self.assertTrue(classic and all(c.get("tag_set_include") == "Prod" for c in classic))
+
+    def test_non_numeric_ids_rejected(self):
+        import mcp_detect_to_scan as m2t
+        with self.assertRaises(SystemExit):
+            m2t.fetch(self._args(ids="7,abc"), "https://api.example", "x", "https://gw.example", "tok")
+
+
 if __name__ == "__main__":
     unittest.main()

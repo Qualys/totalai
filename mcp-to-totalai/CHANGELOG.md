@@ -30,6 +30,11 @@ are unchanged; existing CSVs keep working.
   data. QID 48288 at any date, plus the containers of the hosts that have it, is still read for MCP paths only, so
   the CSV is the same as before. `--days 0` reads everything.
 - `check` reports whether the new API is available.
+- `--ids` / `--ips` combined with `--tags` use the classic API (the new API would widen the scope to hosts matching
+  either). `--ids` must be numeric host IDs.
+- New-API client hardening: next pages are followed only on the same gateway over https, a slow later page ends with
+  a clear timeout message, control characters in probe replies no longer break parsing, and a failure is reported as
+  a failure (not as "not available") before falling back.
 - MCP probe results are read the same way whether or not the results text keeps its blank lines (the new API drops
   them), so both APIs give the same confidence for every MCP server.
 - `--save-xml` / `--from-xml` keep working: pages from the new API are saved in the classic XML layout.

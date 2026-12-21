@@ -226,6 +226,7 @@ def _hld_open(req, what):
         if e.code in (403, 404, 405, 501):
             raise HLDUnavailable(f"HTTP {e.code} {_hld_error(raw)}") from None
         if e.code in (409, 429, 500, 502, 503, 504):
+            time.sleep(5)
             raw = _open(urllib.request.Request(req.full_url, data=req.data, method=req.get_method(),
                                                headers=dict(req.header_items())),
                         API_TIMEOUT, what, retry_timeouts=False, fatal=False)
@@ -234,6 +235,7 @@ def _hld_open(req, what):
     except RETRYABLE as e:
         if _timed_out(e):
             raise _Timeout() from None
+        time.sleep(5)
         raw = _open(urllib.request.Request(req.full_url, data=req.data, method=req.get_method(),
                                            headers=dict(req.header_items())),
                     API_TIMEOUT, what, retry_timeouts=False, fatal=False)
@@ -241,14 +243,19 @@ def _hld_open(req, what):
         d = json.loads(raw)
     except ValueError:
         raise VMApiError(f"{what}: not JSON: {raw[:200]!r}") from None
+    if not isinstance(d, dict):
+        raise VMApiError(f"{what}: unexpected answer: {raw[:200]!r}")
     if str(d.get("status", "success")).lower() != "success":
         raise VMApiError(f"{what}: {_hld_error(raw)}")
     return d
 
 
+XML_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
 def _x(parent, tag, value):
     if value not in (None, "", [], {}):
-        ET.SubElement(parent, tag).text = str(value)
+        ET.SubElement(parent, tag).text = XML_ILLEGAL.sub("", str(value))   # e.g. ESC / NUL bytes in a probe reply
 
 
 def hld_to_xml(d, seen=None):
@@ -277,6 +284,8 @@ def hld_to_xml(d, seen=None):
         dl = ET.SubElement(he, "DETECTION_LIST")
         for det in dets:
             de = ET.SubElement(dl, "DETECTION")
+            if "ssl" in det:                      # classic layout: SSL is 1 or 0
+                det = dict(det, ssl="1" if str(det["ssl"]).strip().lower() in ("1", "true", "yes") else "0")
             for tag, key in (("UNIQUE_VULN_ID", "uniqueVulnId"), ("QID", "qid"), ("TYPE", "type"),
                              ("SEVERITY", "severity"), ("PORT", "port"), ("PROTOCOL", "protocol"), ("SSL", "ssl"),
                              ("STATUS", "status"), ("FIRST_FOUND_DATETIME", "firstFoundDatetime"),
@@ -342,8 +351,17 @@ def hld_detections(gateway, token, body, what, save_dir=None, years=1, max_pages
             nxt = d.get("nextPageRef")
             if not nxt or (max_pages and n >= max_pages):
                 break
+            nxt = urllib.parse.urljoin(url, nxt)
+            here, there = urllib.parse.urlsplit(url), urllib.parse.urlsplit(nxt)
+            if there.scheme != "https" or there.netloc != here.netloc:
+                raise VMApiError(f"{label}: next page is on another server ({there.scheme}://{there.netloc}) - "
+                                 f"not followed, the login token is only sent to {here.netloc}")
             t0 = time.time()
-            d = _hld_open(urllib.request.Request(nxt, headers=hdr), label)
+            try:
+                d = _hld_open(urllib.request.Request(nxt, headers=hdr), label)
+            except _Timeout:
+                raise VMApiError(f"{label} page {n + 1}: no answer in {API_TIMEOUT}s - set QUALYS_API_TIMEOUT "
+                                 f"higher, or narrow the run with --tags / --ids / --ips") from None
     return pages
 
 

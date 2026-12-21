@@ -283,6 +283,9 @@ Things to know about the new API:
 - **Results text.** It returns QID 48288 results without blank lines. `plan` reads both formats and rates each MCP
   server the same way.
 - **`--save-xml` and `--from-xml`** keep working: pages from the new API are saved in the classic XML layout.
+- **`--ids` / `--ips` together with `--tags`** use the classic API: the new API returns hosts that match *either*
+  the IDs or the tags, while the classic API narrows the IDs by the tags.
+- **If the new API fails mid-run**, `plan` logs the error and reads everything again through the classic API.
 - **`--vm-api new`** stops with an error instead of falling back, for testing. **`--vm-api classic`** always uses
   the classic API.
 

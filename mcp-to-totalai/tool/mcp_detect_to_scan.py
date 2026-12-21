@@ -462,13 +462,10 @@ def fetch_hld(a, gw, tok, ids):
     else:
         log(f"[1/6] hosts with QID {prep.QID_SERVER} or any AI/MCP IG QID ({'tags ' + a.tags if a.tags else 'all hosts'}"
             f", scanned in the last {years * 12} months, {found_label(a)}) - new host detection API, IDs only")
-        try:
-            scope_ids = sorted(host_ids(prep.hld_detections(gw, tok, {
-                "hostTarget": hld_target(a), "qidFilter": {"selectBy": "QIDS", "includeQids": [int(q) for q in ai_qids()]},
-                "showIgs": True, "showResults": False}, "ai-hosts", a.save_xml, years,
-                found_since=found_since(a))), key=int)
-        except prep.VMApiError as e:          # first call: treat any refusal as "not usable here"
-            raise prep.HLDUnavailable(str(e)) from None
+        scope_ids = sorted(host_ids(prep.hld_detections(gw, tok, {
+            "hostTarget": hld_target(a), "qidFilter": {"selectBy": "QIDS", "includeQids": [int(q) for q in ai_qids()]},
+            "showIgs": True, "showResults": False}, "ai-hosts", a.save_xml, years,
+            found_since=found_since(a))), key=int)
         log(f"      {len(scope_ids)} host(s)")
         if not scope_ids:
             return [], []
@@ -523,7 +520,17 @@ def fetch(a, api, auth, gw=None, tok=None):
         pages = [open(x, "rb").read() for x in a.from_xml]
         return pages, pages                       # parsers pick the QIDs they need
     ids = [i.strip() for i in a.ids.split(",") if i.strip()] if a.ids else None
-    if getattr(a, "vm_api", "auto") != "classic" and gw and tok:
+    if ids and not all(i.isdigit() for i in ids):
+        sys.exit(f"--ids takes numeric VM host IDs, comma-separated: {', '.join(i for i in ids if not i.isdigit())}")
+    use_new = getattr(a, "vm_api", "auto") != "classic" and gw and tok
+    if use_new and (ids or a.ips) and getattr(a, "tags", None):
+        # the new API's host target is "any of" (host IDs OR tags); the classic API narrows IDs/IPs BY the tags
+        if a.vm_api == "new":
+            sys.exit("--vm-api new cannot combine --ids / --ips with --tags (the new API would return hosts matching "
+                     "either); drop one of them, or use --vm-api classic")
+        log("      --ids / --ips with --tags: using the classic VM API (the new API cannot narrow IDs by tag)")
+        use_new = False
+    if use_new:
         try:
             return fetch_hld(a, gw, tok, ids)
         except prep.HLDUnavailable as e:
@@ -531,6 +538,10 @@ def fetch(a, api, auth, gw=None, tok=None):
                 sys.exit(f"new host detection API not usable on this platform / subscription: {e}\n"
                          f"run again without --vm-api new (or with --vm-api classic)")
             log(f"      new host detection API not available here ({e}) - using the classic VM API")
+        except prep.VMApiError as e:
+            if a.vm_api == "new":
+                sys.exit(f"new host detection API failed: {e}\nrun again, or use --vm-api classic")
+            err(f"      new host detection API failed ({e}) - using the classic VM API instead")
     scope = f"IPs {a.ips}" if a.ips else (f"{len(ids)} host id(s)" if ids else "whole subscription")
     vs = vm_scope(a)
     if vs:
