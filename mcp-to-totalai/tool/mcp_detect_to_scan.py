@@ -629,7 +629,9 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
 
     empty = dict(processes={}, containers=[], listening=set(), net_open=set(), reached=set(), last={},
                  has_listen_data=False, scanner_scan={}, route=[], portless=[], listen_owner={}, loopback_procs=[])
-    pre = {hid: mev.host_candidates(ev.get(hid, empty))[0] for hid in set(ev) | {k[0] for k in d48}}
+    pre, pre_notes = {}, {}
+    for hid in set(ev) | {k[0] for k in d48}:
+        pre[hid], pre_notes[hid] = mev.host_candidates(ev.get(hid, empty))
     mcp_hosts = {h for h, c in pre.items() if c} | {k[0] for k in d48}
     # scanner-only host records (IP-tracked, network scan only) that are the public address of an agent host
     agent_hosts = {h for h in set(ev) | mcp_hosts if ev.get(h, empty)["processes"] or ev.get(h, empty)["has_listen_data"]
@@ -823,6 +825,9 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
         c["endpoints"] = [c["path"]] if c.get("path") and c["path"] != "/" else []
         c["name"] = totalai.default_name(addr, c["port"], c.get("server") or c.get("image", "").split("/")[-1]
                                          .split(":")[0] or (f"mcp-{c['transport']}" if c.get("transport") else ""))
+    for hid, hn in pre_notes.items():                 # hosts with no MCP server left: their notes (loopback, ...)
+        if hid not in notes and hid not in merged and hn:
+            notes[hid] = hn
     for hid, hn in notes.items():
         for n in hn:
             log(f"      note {hosts.get(hid, {}).get('dns') or hid}: {n}")

@@ -3,7 +3,7 @@
 The cases come from an MCP detection review: a local test bench, real-world QID 48288 result shapes and field reports.
 Run: python3 -m unittest discover -s tests -v   (from the mcp-to-totalai folder)
 """
-import os, sys, unittest
+import os, sys, unittest, unittest.mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tool"))
 import mcp_evidence as mev       # noqa: E402
@@ -1224,6 +1224,14 @@ class LoopbackBinds(unittest.TestCase):                          # S4
         out, notes = mev.host_candidates(ev)
         self.assertEqual(out, {})
         self.assertTrue(any("9403" in n and "loopback" in n for n in notes), notes)
+
+    def test_loopback_only_host_is_noted_in_the_run_log(self):
+        import mcp_detect_to_scan as m
+        procs = "\n".join((HDR, ps("/srv/venv/bin/python", "/srv/weather-mcp/server.py --host 127.0.0.1 --port 9403")))
+        logged = []
+        with unittest.mock.patch.object(m, "log", side_effect=lambda *a: logged.append(" ".join(map(str, a)))):
+            self.assertEqual(_build([host_xml(("45565", procs))]), {})
+        self.assertTrue(any("9403" in x and "loopback" in x for x in logged), logged)
 
     def test_loopback_listeners(self):
         loop = set()
