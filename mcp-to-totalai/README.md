@@ -123,20 +123,23 @@ What `plan` does:
 2. **Collects evidence** for those hosts (see [QIDs plan reads](#qids-plan-reads)):
    - running processes, including the MCP processes the Cloud Agent lists in QID 48288, Docker containers (image and
      published ports), listening ports and open TCP services;
-   - supporting evidence: services (systemd units, Windows services), Docker images and installed software;
+   - supporting evidence, in a second call only for the hosts that need it: services (systemd units, Windows
+     services), Docker images and installed software for hosts with an MCP server candidate, and the service lists
+     only for the other hosts with listening ports;
    - CSAM open ports and cloud instance state;
    - for private MCP servers, which scanner last scanned the host.
 
    When the network scanner keeps a separate host record for a machine's public address, that record is joined to
-   the agent's host record with the same public IP or DNS name (only when exactly one agent host has that address),
-   so each MCP server is listed once.
+   the agent's host record with the same public IP or DNS name, so each MCP server is listed once. See
+   [Good to know](#good-to-know) for the rules.
 3. **Rates each MCP server.**
    - **Confidence:**
      - `confirmed`: an MCP handshake (QID 48288) in the last 30 days.
      - `likely`: an MCP process or container, the port is up and the path is known (from the command line, or the
        fixed default of a bridge such as supergateway or mcp-proxy).
-     - `potential`: weaker evidence, for example the path is not known, or `mcp` appears only in a folder name or a
-       flag value of the command (an MCP-named install folder can hold other programs too).
+     - `potential`: weaker evidence, for example the path is not known, `mcp` appears only in a folder name or a
+       flag value of the command (an MCP-named install folder can hold other programs too), or the only MCP sign is
+       a `--transport` flag with no MCP name in the command (unless QID 48288 flagged the process).
      - Supporting evidence never changes the confidence: it is listed in the `supporting` column. Images and
        installed software never add a server. The one service rule: a running service whose own name is MCP-named
        and holds a port the agent sees listening (for example `mcp-8123.service`), with no other evidence for that
@@ -162,7 +165,8 @@ Out of scope:
 ### QIDs plan reads
 
 Only the first step selects hosts, and it reads host IDs only. Everything else is read just for the hosts it
-selected, so the evidence QIDs add no subscription-wide read.
+selected, so the evidence QIDs add no subscription-wide read. The supporting-evidence QIDs are read in a second call,
+only for hosts with an MCP server candidate (the service lists also for hosts with listening ports).
 
 | Use | QIDs |
 |---|---|
@@ -269,15 +273,30 @@ Each `plan` writes a new CSV, so earlier runs are kept.
   request, or answer with a generic 401 / JSON-RPC error do not count.
 - **MCP auth.** Scans run without MCP auth unless `apply --auth-type` is used. The `auth` column says
   `AUTH REQUIRED (<kind>)` when the command line asks for auth (`--auth bearer`, `--apiKey`, `--oauth...`, ...) or a
-  401 / OAuth challenge was seen. Only the kind is shown, never a value. For those, set the auth on the TotalAI asset
+  401 / OAuth challenge was seen. The kind is one of bearer, basic, oauth, api-key, jwt, mtls, digest, cookie, sigv4,
+  sso, token or unknown; a value from the command line is never shown. For those, set the auth on the TotalAI asset
   in the UI and rescan.
 - **Internal scanner IDs.** TotalAI uses its own appliance IDs. The ID shown in the VMDR appliance list does not work.
   Use the appliance name, or the ID from `_appliances.csv`.
 - **Scanner history** is looked up only for MCP servers scanned with an internal appliance, and looks back about
   90 days (the VMDR scan list). For older scans the `scanner_note` column says so, and the appliance is matched by
   subnet or cloud account instead.
-- **Loopback.** A process bound to `127.0.0.1` / `::1`, or whose port the agent sees listening on loopback only, is
-  not scannable: it is left out and the run log says so.
+- **Loopback.** A process bound to a loopback address (`127.0.0.0/8`, `::1` in any spelling, `localhost`, also
+  written with a `:port`, from `--host`, `--bind`, `--listen` or `--addr`), or whose port the agent sees listening on
+  loopback only, is not scannable: it is left out and the run log has a note for it.
+- **Scanner host records.** The network scanner may keep its own host record for a machine's public address. It is
+  joined to the agent's host record only when:
+  - the address is the agent host's current public IP or DNS name: CSAM's, or the host record's cloud metadata when
+    CSAM has none (an address the machine had before does not count);
+  - exactly one host record in the run has that public address, and it has agent evidence (a shared NAT address is
+    never joined);
+  - the scanner record has data from the agent's evidence window: the `--days` window, or with `--days 0`, no more
+    than 30 days older than the agent host's newest process / container / listening-port evidence. Older open ports
+    and web replies on the scanner record are not used.
+
+  Ports the scanner saw on one address count as reached only on that address: a port seen by an internal scan of the
+  private address never makes a row `external`.
+- **Long command lines** are cut to 4 KB before they are read.
 - **`NO_HOST_ALIVE`** on an internal scan means that appliance cannot reach the host. Check routing and firewall /
   security groups, or choose another appliance or tag, set `action` to `rescan` and apply again.
 - **Run time.** `plan` uses the new VMDR host detection API when your subscription has it, which is several times
@@ -369,5 +388,5 @@ For support, send the `_run.log` file (it starts with the tool version). It has 
 
 Yash Jhunjhunwala (Lead SME, Cloud Security)
 Project: mcp-to-totalai
-Last updated: 22 December 2026
+Last updated: December 2026
 
