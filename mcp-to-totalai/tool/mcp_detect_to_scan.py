@@ -834,6 +834,7 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
     return cands, det_rows
 
 
+SUPPORT_ONE_CALL = 300              # up to this many hosts, all supporting QIDs are read in one call (one batch)
 SCANNER_RECORD_WINDOW_DAYS = 30      # without --days: scanner-record data this much older than the agent's is stale
 _AGENT_QIDS = mev.PROCESS_QIDS + mev.CONTAINER_QIDS + mev.LISTEN_QIDS + (mev.MCP_QID,)
 
@@ -1361,9 +1362,13 @@ def cmd_plan(a, stem):
         sup_tok = prep.GatewayToken(lambda: mint_jwt(gw, user, pw), tok)
 
         def support_lookup(ids, svc_ids):
+            if len(ids) + len(svc_ids) <= SUPPORT_ONE_CALL:   # small scope: one call for all (each call has a floor)
+                log(f"      supporting evidence: services, images and installed software for {len(ids) + len(svc_ids)} "
+                    f"host(s) with MCP candidates or listening ports")
+                return fetch_support(a, api, basic, gw, sup_tok, sorted(set(ids) | set(svc_ids), key=int),
+                                     mev.SUPPORT_QIDS, "supporting")
             log(f"      supporting evidence: services, images and installed software for {len(ids)} host(s) with MCP "
-                f"candidates" + (f", services only for {len(svc_ids)} other host(s) with listening ports"
-                                 if svc_ids else ""))
+                f"candidates, services only for {len(svc_ids)} other host(s) with listening ports")
             return fetch_support(a, api, basic, gw, sup_tok, ids, mev.SUPPORT_QIDS, "supporting") + \
                 fetch_support(a, api, basic, gw, sup_tok, svc_ids, mev.SERVICE_QIDS, "supporting-services")
     log("[4/6] classify")

@@ -125,7 +125,7 @@ What `plan` does:
      published ports), listening ports and open TCP services;
    - supporting evidence, in a second call only for the hosts that need it: services (systemd units, Windows
      services), Docker images and installed software for hosts with an MCP server candidate, and the service lists
-     only for the other hosts with listening ports;
+     only for the other hosts with listening ports (up to 300 hosts in all, one call reads everything for them);
    - CSAM open ports and cloud instance state;
    - for private MCP servers, which scanner last scanned the host.
 

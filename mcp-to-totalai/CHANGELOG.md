@@ -53,7 +53,8 @@ Qualys already collects. The CSV gains one column (`supporting`); existing CSVs 
   unless QID 48288 flagged the process. `--spring.ai.mcp.server.enabled=false` is not an MCP server.
 - **Supporting evidence** (new `supporting` column): systemd units (QID 45460), Windows services (90065), Docker
   images (48207, 123782) and installed software (993308), read in a second call: all of them for the hosts with an
-  MCP server candidate, and the service lists only for the other hosts with listening ports (for the service rule).
+  MCP server candidate, and the service lists only for the other hosts with listening ports (for the service rule;
+  up to 300 hosts in all, one call reads everything for them).
   They never change the confidence, and images and installed software never add a server. A server with no
   name can take the name of a service that has its port in its name. A running MCP-named service whose name holds a
   port the agent sees listening, with no other evidence for that port, is listed as `potential` (for example a
