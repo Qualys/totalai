@@ -780,7 +780,7 @@ class MergeScannerRecord(unittest.TestCase):
         empty = dict(processes={}, containers=[], listening=set(), net_open=set(), reached=set(), last={},
                      has_listen_data=False, scanner_scan={}, route=[], portless=[], listen_owner={})
         hosts = {"1": dict(ip="10.0.0.5", public_ip="198.51.100.7", asset_id="a1"),
-                 "2": dict(ip="198.51.100.7", dns="ec2-198-51-100-7.example")}
+                 "2": dict(ip="198.51.100.7", dns="public-198-51-100-7.example")}
         ev = {"1": dict(empty, processes={"9000": {}}, has_listen_data=True),
               "2": dict(empty, net_open={"9000"}, scanner_scan=dict(start="2026-12-22T00:00:00Z"))}
         d48 = {("2", "9000"): [dict(host_id="2", verdict="definitive")]}
@@ -901,6 +901,13 @@ class ServicesImagesSoftware(unittest.TestCase):
                                  "fastmcp": "sdk", "supergateway": "bridge", "mcp-proxy": "bridge",
                                  "github.com/example/numcpus": "", "jinja2": ""})
 
+    def test_generic_module_name_gives_way_to_the_container_name(self):
+        c = dict(name="tools_remote", image="example/tools", command="sh -c 'uvicorn mcpserver:app --port 8000'")
+        self.assertEqual(mev.container_server(c), "tools_remote")
+        self.assertEqual(mev.container_server(dict(c, command="npx -y @modelcontextprotocol/server-memory")),
+                         "server-memory")
+        self.assertEqual(mev.software_kind("github.com/example/weather-mcp-server/v2"), "server")
+
     def test_software_list(self):
         t = ("SoftwareName\tSoftwareVersion\tTechnologyName\t\n@modelcontextprotocol/server-memory\t2.2.4\tNode.js\t\n"
              "mcp\t1.27.1\tPython\t\njinja2\t3.0.3\tPython\t")
@@ -954,6 +961,20 @@ class SupportingEvidence(unittest.TestCase):
         imgs = "REPOSITORY_-_TAG_-_IMAGE ID_-_CREATED AT_-_SIZE\nmcp/github_-_latest_-_sha256:ab_-_2026-01-01_-_1MB"
         soft = "SoftwareName\tSoftwareVersion\tTechnologyName\t\n@modelcontextprotocol/server-memory\t2.2.4\tNode.js\t"
         self.assertEqual(self.cands([host_xml(("48207", imgs), ("993308", soft), ("45460", SVC45460))]), {})
+
+    def test_running_mcp_service_with_a_listening_port_is_potential(self):
+        svc = '"mcp-9601.service","Docs tools","loaded/active/running"\n"mcp-9602.service","x","loaded/active/running"'
+        listen = "tcp LISTEN 0 5 0.0.0.0:9601 0.0.0.0:*\ntcp LISTEN 0 5 127.0.0.1:9602 0.0.0.0:*\n"
+        c = self.cands([host_xml(("45460", svc), ("45388", listen))])
+        self.assertEqual(set(c), {"9601"})                                    # 9602 listens on loopback only
+        self.assertEqual((c["9601"]["confidence"], c["9601"]["source"]), ("potential", "service QID 45460"))
+
+    def test_service_without_listener_or_mcp_name_adds_nothing(self):
+        svc = ('"mcp-9603.service","Docs tools","loaded/active/running"\n'
+               '"tools-9604.service","Model Context Protocol server","loaded/active/running"\n'
+               '"mcp-9605.service","Stopped tools","loaded/inactive/dead"')
+        listen = "tcp LISTEN 0 5 0.0.0.0:9604 0.0.0.0:*\ntcp LISTEN 0 5 0.0.0.0:9605 0.0.0.0:*\n"
+        self.assertEqual(self.cands([host_xml(("45460", svc), ("45388", listen))]), {})
 
     def test_unmatched_items_become_a_note(self):
         notes = mev.attach_support({}, mev.collect_support(support_pages())["7"])

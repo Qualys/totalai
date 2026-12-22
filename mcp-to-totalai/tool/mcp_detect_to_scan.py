@@ -54,7 +54,7 @@ import mcp_scan_prep as prep                      # noqa: E402  VM detection pag
 import mcp_evidence as mev                        # noqa: E402  processes/containers/ports/CSAM/appliances
 from server import totalai                        # noqa: E402  TotalAI asset create + scan launch
 
-__version__ = "1.4.0"                             # semver; every change gets a CHANGELOG.md entry
+__version__ = "1.5.0"                             # semver; every change gets a CHANGELOG.md entry
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 AI_QIDS_FILES = (os.path.join(_HERE, "ai_ig_qids.json"),                       # shipped with the script
@@ -608,6 +608,11 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
     merged = merge_scanner_records(hosts, csam, ev, d48, agent_hosts, empty)
     mcp_hosts = {merged.get(h, h) for h in mcp_hosts}
     support = mev.collect_support(ev_pages)           # services, images, installed software: evidence only
+    for hid, sup in support.items():                  # a running MCP service with a listening port in its name
+        probe = {}
+        mev.service_candidates(probe, sup, ev.get(hid, empty)["listening"])
+        if probe:
+            mcp_hosts.add(merged.get(hid, hid))
     for hid, e in ev.items():                       # 82023: the scanner reached these ports on this address
         e["reached"] |= {(a.lower(), p) for p in e["net_open"] for a in e.get("scan_addrs", ())}
 
@@ -684,6 +689,7 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
                     f"path {hint[0]} from a QID 48288 handshake with image {c['image']} ({hint[1]})"
                 if c["confidence"] == "potential" and not c.get("front") and up(port):
                     c["confidence"] = "likely"
+        mev.service_candidates(hc, support.get(hid), e["listening"] | set(cs.get("open_ports", ())))
         notes[hid] = notes[hid] + mev.attach_support(hc, support.get(hid))
         for port, c in hc.items():
             if not recent(c.get("last_found"), cutoff):

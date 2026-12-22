@@ -10,7 +10,8 @@ Sources (all VM host detection API, IG QIDs, one call per host batch):
   agent 48288  QID 48288 without a port: the 'ps auxwwe' lines of the processes the agent flagged as MCP servers,
                read like the process lists (the environment part is cut off and never kept)
   supporting   45460 systemd units / 90065 Windows services, 48207 / 123782 Docker images, 993308 installed
-               software: evidence only, never a server on their own (column 'supporting')
+               software: evidence only (column 'supporting'); the one exception is a running MCP-named service
+               whose name holds a port seen listening (a potential candidate)
 plus, optionally, CSAM (openPortListData, cloudProvider instance state / public IP) and the
 scanner appliance list (VM API /api/3.0/fo/appliance/) to pick a scanner for internal assets.
 
@@ -627,6 +628,16 @@ def is_mcp_container(c):
                 re.search(r"mcp", c["name"] + c["image"], re.I))
 
 
+GENERIC_NAMES = {"mcp", "mcpserver", "mcp-server", "mcp_server", "server", "app", "main", "index"}
+
+
+def container_server(c):
+    """Server name of an MCP container: from its command, unless that is a generic module name ('uvicorn
+    mcpserver:app'), then the container name."""
+    n = mcp_name(c["command"])
+    return n if n and n.lower() not in GENERIC_NAMES else (c["name"] or n)
+
+
 def host_candidates(ev, csam_ports=frozenset()):
     """One host's evidence -> {host_port: candidate} from containers, processes and (Windows) listener owners."""
     out, notes = {}, []
@@ -649,7 +660,7 @@ def host_candidates(ev, csam_ports=frozenset()):
                            f"(e.g. nginx) - path may differ")
             if not known:
                 why.append("MCP path not in the command - /mcp assumed")
-            out[hp] = dict(port=hp, path=path, transport=transport, server=mcp_name(c["command"]) or c["name"],
+            out[hp] = dict(port=hp, path=path, transport=transport, server=container_server(c),
                            image=c["image"], cport=cp, front=front, auth_hint=auth_of(c["command"]),
                            source=f"container QID {c['qid']}", confidence=conf, last_found=c["last"],
                            evidence=f"container {c['name']} ({c['image']}) {hp}->{cp}: {redact(c['command'])[:200]}",
@@ -717,8 +728,9 @@ def exposure(host, port, reached):
 
 
 # ---------------------------------------------------------------- supporting evidence
-# Services, Docker images and installed software never make an MCP server on their own (they carry no port and no
-# listener). They support a server found by the evidence above, and may give it a name.
+# Services, Docker images and installed software support a server found by the evidence above, and may give it a
+# name. Images and software never make a server on their own; a service does only when its own name is MCP-named and
+# holds a port the host is seen listening on (service_candidates).
 _MCP_WORDS = {"mcp", "fastmcp", "mcpserver", "supergateway", "modelcontextprotocol"}
 _FILLER = {"mcp", "server", "servers", "service", "svc", "the", "for", "and", "via", "fastmcp", "modelcontextprotocol",
            "latest", "app", "daemon"}
@@ -807,7 +819,7 @@ def software_kind(name):
     """'server' (an MCP server package), 'bridge' (stdio-to-HTTP bridge), 'sdk' (an MCP library) or '' (not MCP)."""
     if not mcp_named(name):
         return ""
-    last = re.split(r"[/:]", name.lower())[-1]
+    last = re.split(r"[/:]", re.sub(r"/v\d+$", "", name.lower()))[-1]      # Go module major version: .../v2
     if last in ("supergateway", "mcp-proxy"):
         return "bridge"
     if last == "mcp" and name.startswith("@") and not name.lower().startswith("@modelcontextprotocol/"):
@@ -822,10 +834,10 @@ def collect_support(pages):
         for h in ET.fromstring(body).iter("HOST"):
             e = out.setdefault((h.findtext("ID") or "").strip(), dict(services=[], images=[], software=[]))
             for d in h.iter("DETECTION"):
-                q, t = d.findtext("QID"), _txt(d)
+                q, t, last = d.findtext("QID"), _txt(d), (d.findtext("LAST_FOUND_DATETIME") or "").strip()
                 if q in SERVICE_QIDS:
-                    e["services"] += [dict(x, qid=q) for x in parse_services(t) if is_mcp_service(x)
-                                      and x not in e["services"]]
+                    e["services"] += [x for x in (dict(x, qid=q, last=last) for x in parse_services(t)
+                                                  if is_mcp_service(x)) if x not in e["services"]]
                 elif q in IMAGE_QIDS:
                     e["images"] += [x for x in parse_images(t) if mcp_named(x["repo"]) and x not in e["images"]]
                 elif q in SOFTWARE_QIDS:
@@ -846,6 +858,23 @@ def _mentions(text, name):
     """name (lower case, no tag / version) appears in text as a whole word."""
     n = re.sub(r"(?<=.)[:@][\w.-]*$", "", (name or "").lower())
     return len(n) >= 4 and bool(re.search(r"(?<![\w.@-])" + re.escape(n) + r"(?![\w-])", text))
+
+
+def service_candidates(hc, sup, listening):
+    """A running service whose own name is MCP-named and holds a port the host is seen listening on (not loopback),
+    with no other evidence for that port -> a potential candidate (the MCP path is not known). The port must be in
+    the unit / service name; a description never gives a port."""
+    for s in (sup or {}).get("services", []):
+        unit = re.sub(r"\.service$", "", s["name"], flags=re.I)
+        if not mcp_named(unit) or not re.search(r"running|started", s["state"], re.I):
+            continue
+        for port in re.findall(r"(?<!\d)(\d{4,5})(?!\d)", unit):
+            if port in listening and port not in hc and 1024 <= int(port) <= 65535:
+                kind = "systemd unit" if s["qid"] == "45460" else "Windows service"
+                hc[port] = dict(port=port, path="/mcp", transport="unknown", server=unit if _core(unit) else "",
+                                source=f"service QID {s['qid']}", confidence="potential", last_found=s.get("last", ""),
+                                evidence=f"{kind} {s['name']} ({s['state']}); port {port} listening",
+                                note="port from the service name only; MCP path not known - /mcp assumed")
 
 
 def attach_support(hc, sup):
