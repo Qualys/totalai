@@ -3,13 +3,13 @@ mcp_evidence.py - per-host evidence for MCP servers, from Qualys data, used by m
 
 Sources (all VM host detection API, IG QIDs, one call per host batch):
   processes    45517 Windows / 45551 RPM / 45565 Debian / 45594 macOS running processes
-  containers   45367 / 48206 / 370440 Docker container lists (image, command, PORTS host->container, name)
-  listening    45472 Windows netstat (LISTENING), 45388 / 45374 Linux listening TCP sockets
+  containers   45367 Docker container list (image, command, PORTS host->container, name)
+  listening    45472 Windows netstat (LISTENING), 45388 Linux listening TCP sockets
   network      82023 Open TCP Services (scanner saw the port open), and the address the scanner used,
-               from "Host: <addr>:<port>" in 12230 / 13910 / 48118 / 45266 / 86565 web replies
+               from "Host: <addr>:<port>" in 48118 web replies
   agent 48288  QID 48288 without a port: the 'ps auxwwe' lines of the processes the agent flagged as MCP servers,
                read like the process lists (the environment part is cut off and never kept)
-  supporting   45460 systemd units / 90065 Windows services, 48207 / 123782 Docker images, 993308 installed
+  supporting   45460 systemd units / 90065 Windows services, 48207 container images, 993308 installed
                software: evidence only (column 'supporting'); the one exception is a running MCP-named service
                whose name holds a port seen listening (a potential candidate)
 plus, optionally, CSAM (openPortListData, cloudProvider instance state / public IP) and the
@@ -31,19 +31,19 @@ import csv, html, ipaddress, json, logging, re, urllib.parse, urllib.request, xm
 from datetime import datetime, timedelta, timezone
 
 PROCESS_QIDS = ("45517", "45551", "45565", "45594")
-CONTAINER_QIDS = ("45367", "48206", "370440")
-LISTEN_QIDS = ("45472", "45388", "45374")
+CONTAINER_QIDS = ("45367",)
+LISTEN_QIDS = ("45472", "45388")
 NET_OPEN_QIDS = ("82023",)
-HOST_HEADER_QIDS = ("12230", "13910", "48118", "45266", "86565")
-SCAN_TIME_QID, ROUTE_QID = "45038", "45006"          # Host Scan Time - Scanner, Traceroute
+HOST_HEADER_QIDS = ("48118",)                        # 'Host: <addr>:<port>' of the web request the scanner sent
+SCAN_TIME_QID = "45038"                              # Host Scan Time - Scanner (which scanner last scanned the host)
 MCP_QID = "48288"                                    # without a port: the agent's 'ps auxwwe' lines of MCP processes
 SERVICE_QIDS = ("45460", "90065")                    # systemd units (Linux), Windows services
-IMAGE_QIDS = ("48207", "123782")                     # Docker images on the host, running or not
+IMAGE_QIDS = ("48207",)                              # container images on the host, running or not
 SOFTWARE_QIDS = ("993308",)                          # installed software found by software composition analysis
 SUPPORT_QIDS = SERVICE_QIDS + IMAGE_QIDS + SOFTWARE_QIDS
-# read for the hosts step 1 selected (never used to select hosts: that is the AI QID list, ai_ig_qids.json)
+# read for the hosts step 1 selected (never used to select hosts: that is MCP_SELECT_QIDS in mcp_detect_to_scan.py)
 EVIDENCE_QIDS = ",".join(PROCESS_QIDS + CONTAINER_QIDS + LISTEN_QIDS + NET_OPEN_QIDS + HOST_HEADER_QIDS +
-                         (SCAN_TIME_QID, ROUTE_QID))
+                         (SCAN_TIME_QID,))
 # supporting evidence is read in a second call, only for the hosts that need it: all of SUPPORT_QIDS for hosts with
 # an MCP candidate, the service lists only (for the service rule) for the other hosts with listening ports
 MAX_CMD = 4096                                       # command lines are cut to this length before any pattern runs
@@ -673,7 +673,7 @@ def _ports(spec):
 
 
 def parse_containers(text):
-    """45367 / 48206 ('_-_' separated) or 370440 (docker ps table) -> [dict(name, image, command, status, pub, unpub)]"""
+    """45367 ('_-_' separated) -> [dict(name, image, command, status, pub, unpub)]"""
     out = []
     lines = [l for l in text.splitlines() if l.strip()]
     if lines and "_-_" in lines[0]:
@@ -685,15 +685,6 @@ def parse_containers(text):
             pub, unpub = _ports(g("PORTS"))
             out.append(dict(name=g("NAMES"), image=g("IMAGE"), command=g("COMMAND").strip('"')[:MAX_CMD],
                             status=g("STATUS"), pub=pub, unpub=unpub))
-    elif lines and lines[0].startswith("CONTAINER ID"):
-        cols = [m.start() for m in re.finditer(r"\S+(?: \S+)*", lines[0])]
-        names = re.findall(r"\S+(?: \S+)*", lines[0])
-        for l in lines[1:]:
-            f = {n: l[s:(cols[i + 1] if i + 1 < len(cols) else None)].strip() for i, (n, s) in enumerate(zip(names, cols))}
-            pub, unpub = _ports(f.get("PORTS"))
-            out.append(dict(name=f.get("NAMES", ""), image=f.get("IMAGE", ""),
-                            command=f.get("COMMAND", "").strip('"')[:MAX_CMD], status=f.get("STATUS", ""),
-                            pub=pub, unpub=unpub))
     return out
 
 
@@ -740,11 +731,6 @@ def parse_scan_time(text):
     return out
 
 
-def parse_route(text):
-    """QID 45006 traceroute -> [hop IPs] (unknown hops dropped)."""
-    return [m.group(1) for m in re.finditer(r"^\s*\d+\t(\d+\.\d+\.\d+\.\d+)\t", text, re.M)]
-
-
 def scan_covers(target, addrs):
     """VM scan TARGET string ('1.2.3.4,10.0.0.1-10.0.0.9,10.1.0.0/16,host.dns') covers one of addrs?"""
     names = {a.lower() for a in addrs if a and not re.match(r"^\d+\.\d+\.\d+\.\d+$", a)}
@@ -782,8 +768,7 @@ def parse_scanner_appliance(text):
         ([text.strip()] if text else [])
 
 
-_COLLECT_QIDS = set(PROCESS_QIDS + CONTAINER_QIDS + LISTEN_QIDS + NET_OPEN_QIDS + HOST_HEADER_QIDS +
-                    (SCAN_TIME_QID, ROUTE_QID))
+_COLLECT_QIDS = set(PROCESS_QIDS + CONTAINER_QIDS + LISTEN_QIDS + NET_OPEN_QIDS + HOST_HEADER_QIDS + (SCAN_TIME_QID,))
 
 
 def collect(pages):
@@ -794,7 +779,7 @@ def collect(pages):
             hid = (h.findtext("ID") or "").strip()
             e = ev.setdefault(hid, dict(processes={}, containers=[], listening=set(), net_open=set(),
                                         reached=set(), last={}, has_listen_data=False, scanner_scan={},
-                                        route=[], portless=[], listen_owner={}, loopback_procs=[]))
+                                        portless=[], listen_owner={}, loopback_procs=[]))
             for d in h.iter("DETECTION"):
                 q, last = d.findtext("QID"), (d.findtext("LAST_FOUND_DATETIME") or "").strip()
                 agent48 = q == MCP_QID and (d.findtext("PORT") or "").strip() in ("", "0")
@@ -815,10 +800,9 @@ def collect(pages):
                             if old and STRENGTH_RANK[old["strength"]] > STRENGTH_RANK[p["strength"]]:
                                 e["processes"][port]["strength"] = old["strength"]     # the strongest line counts
                 elif q in CONTAINER_QIDS:
-                    if not e["containers"] or q != "370440":            # prefer the '_-_' formats
-                        for c in parse_containers(t):
-                            if not any(x["name"] == c["name"] for x in e["containers"]):
-                                e["containers"].append(dict(c, qid=q, last=last))
+                    for c in parse_containers(t):
+                        if not any(x["name"] == c["name"] for x in e["containers"]):
+                            e["containers"].append(dict(c, qid=q, last=last))
                 elif q in LISTEN_QIDS:
                     e["listening"] |= parse_listening(t, e.setdefault("loopback", set()))
                     e["listen_owner"].update(parse_listen_owners(t))
@@ -829,8 +813,6 @@ def collect(pages):
                     e["reached"] |= parse_reached(t)
                 elif q == SCAN_TIME_QID:
                     e["scanner_scan"] = dict(parse_scan_time(t), last=last)
-                elif q == ROUTE_QID:
-                    e["route"] = parse_route(t)
                 e["last"][q] = max(e["last"].get(q, ""), last)
     return ev
 
@@ -1010,7 +992,7 @@ def is_mcp_service(s):
 
 
 def parse_images(text):
-    """48207 / 123782 ('REPOSITORY_-_TAG_-_...') -> [dict(repo, tag)]"""
+    """48207 ('REPOSITORY_-_TAG_-_...') -> [dict(repo, tag)]"""
     lines = [l for l in (text or "").splitlines() if l.strip()]
     if not lines or "_-_" not in lines[0]:
         return []

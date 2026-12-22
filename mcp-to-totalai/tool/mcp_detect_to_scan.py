@@ -5,11 +5,11 @@ mcp_detect_to_scan.py - Qualys MCP evidence -> TotalAI MCP assets -> TotalAI sca
 Flow:
   1. Detect     QID 48288 "MCP Server Detected" (network probe) with RESULTS and cloud metadata
                 (host_metadata=all: EC2 public IP/DNS, instance id, account, region).
-  2. Evidence   for those hosts plus every host with an AI/MCP IG QID, one call for
-                (see mcp_evidence.py):
+  2. Evidence   for those hosts plus every host with QID 5004519 (MCP SDK) or 48301 (MCP Inspector), one call
+                for (see mcp_evidence.py; --wide-host-selection: hosts with any AI QID in ai_ig_qids.json):
                   running processes  45517 / 45551 / 45565 / 45594
-                  Docker containers  45367 / 48206 / 370440   (image, command, host->container ports)
-                  listening ports    45472 Windows netstat, 45388 / 45374 Linux
+                  Docker containers  45367   (image, command, host->container ports)
+                  listening ports    45472 Windows netstat, 45388 Linux
                   network scan       82023 open TCP ports + the address the scanner reached (Host: headers)
   3. CSAM       (default on, --no-csam) open ports, cloud instance state, public IP per asset.
      Scanner history (default on, --no-scanner-history): QID 45038 start time -> VM scan list -> scan header
@@ -57,6 +57,9 @@ from server import totalai                        # noqa: E402  TotalAI asset cr
 __version__ = "1.5.0"                             # semver; every change gets a CHANGELOG.md entry
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
+# step 1 selects hosts with an MCP QID: MCP Server Detected, MCP SDK Detected, MCP Inspector Detected
+MCP_SELECT_QIDS = ("48288", "5004519", "48301")
+# --wide-host-selection: also every AI QID in this list (GPU, AI apps, AI libraries, ...)
 AI_QIDS_FILES = (os.path.join(_HERE, "ai_ig_qids.json"),                       # shipped with the script
                  os.path.join(_HERE, "..", "..", "..", "qualys-kb", "ai_ig_qids.json"))  # fallback if missing: repo copy
 DONE = {"FINISHED", "COMPLETED", "ERROR", "FAILED", "CANCELED", "CANCELLED", "NO_HOST_ALIVE"}
@@ -132,7 +135,7 @@ COLS = ["result", "action", "name", "url", "endpoints", "scanner_type", "scanner
         "agent_last_checked_in", "agent_last_activity", "inventory_last_updated", "last_vm_scan",
         "asset_last_modified", "port_last_seen_csam", "port_listening", "port_open_by_scan", "last_found",
         "last_scanner_scan", "scanner_used", "scanner_used_type", "scanner_used_id", "scanner_used_online",
-        "scan_ref", "scan_title", "scan_launched", "scan_route_last_hop", "scanner_note", "scanner_appliance_vm_id",
+        "scan_ref", "scan_title", "scan_launched", "scanner_note", "scanner_appliance_vm_id",
         "platform", "api_url", "gateway_url"]
 ACTIONS = ("create", "rescan", "skip")
 
@@ -181,18 +184,30 @@ def detections(api, auth, qids, what, save_dir=None, ids=None, ips=None, scope=N
     return prep.vm_detections(api, auth, base, what, save_dir)
 
 
-def ai_qids():
-    """AI / MCP information-gathering QIDs that put a host in scope."""
-    base = {str(prep.QID_SERVER), str(prep.QID_SDK)}
+def ai_qids(wide=False):
+    """QIDs that put a host in scope: the MCP QIDs, or with wide=True (--wide-host-selection) also every AI QID in
+    ai_ig_qids.json."""
+    base = set(MCP_SELECT_QIDS)
+    if not wide:
+        return sorted(base, key=int)
     for f in AI_QIDS_FILES:
         try:
             with open(f) as fh:
                 return sorted(set(map(str, json.load(fh)["qids"])) | base, key=int)
         except (OSError, ValueError, KeyError):
             continue
-    err(f"AI QID list not found ({AI_QIDS_FILES[0]}) - only hosts with QID {prep.QID_SERVER} / {prep.QID_SDK} are "
-        "in scope")
+    err(f"AI QID list not found ({AI_QIDS_FILES[0]}) - only hosts with an MCP QID ({', '.join(sorted(base, key=int))}) "
+        "are in scope")
     return sorted(base, key=int)
+
+
+def wide_selection(a):
+    return bool(getattr(a, "wide_host_selection", False))
+
+
+def select_label(a):
+    return ("QID 48288 or any MCP / AI QID (--wide-host-selection)" if wide_selection(a) else
+            "an MCP QID (" + ", ".join(MCP_SELECT_QIDS) + ")")
 
 
 def host_ids(pages):
@@ -460,10 +475,11 @@ def fetch_hld(a, gw, tok, ids):
     if a.ips or ids:
         scope_ids = ids
     else:
-        log(f"[1/6] hosts with QID {prep.QID_SERVER} or any AI/MCP IG QID ({'tags ' + a.tags if a.tags else 'all hosts'}"
+        log(f"[1/6] hosts with {select_label(a)} ({'tags ' + a.tags if a.tags else 'all hosts'}"
             f", scanned in the last {years * 12} months, {found_label(a)}) - new host detection API, IDs only")
         scope_ids = sorted(host_ids(prep.hld_detections(gw, tok, {
-            "hostTarget": hld_target(a), "qidFilter": {"selectBy": "QIDS", "includeQids": [int(q) for q in ai_qids()]},
+            "hostTarget": hld_target(a),
+            "qidFilter": {"selectBy": "QIDS", "includeQids": [int(q) for q in ai_qids(wide_selection(a))]},
             "showIgs": True, "showResults": False}, "ai-hosts", a.save_xml, years,
             found_since=found_since(a))), key=int)
         log(f"      {len(scope_ids)} host(s)")
@@ -559,9 +575,9 @@ def fetch(a, api, auth, gw=None, tok=None):
     if a.ips or ids:
         scope_ids = ids
     else:
-        log(f"[1/6] hosts with QID {prep.QID_SERVER} or any AI/MCP IG QID on {api} ({scope}) - one pass, IDs only")
+        log(f"[1/6] hosts with {select_label(a)} on {api} ({scope}) - one pass, IDs only")
         scope_ids = sorted(host_ids(prep.vm_detections(api, auth, {
-            "action": "list", "qids": ",".join(ai_qids()), "show_results": "0", "show_igs": "1",
+            "action": "list", "qids": ",".join(ai_qids(wide_selection(a))), "show_results": "0", "show_igs": "1",
             "status": "New,Active,Re-Opened", "truncation_limit": "1000", "output_format": "XML", **vs},
             "ai-hosts", a.save_xml)), key=int)
         log(f"      {len(scope_ids)} host(s)")
@@ -628,7 +644,7 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
             d48.setdefault((r["host_id"], str(r["port"])), []).append(r)
 
     empty = dict(processes={}, containers=[], listening=set(), net_open=set(), reached=set(), last={},
-                 has_listen_data=False, scanner_scan={}, route=[], portless=[], listen_owner={}, loopback_procs=[])
+                 has_listen_data=False, scanner_scan={}, portless=[], listen_owner={}, loopback_procs=[])
     pre, pre_notes = {}, {}
     for hid in set(ev) | {k[0] for k in d48}:
         pre[hid], pre_notes[hid] = mev.host_candidates(ev.get(hid, empty))
@@ -785,8 +801,6 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
         c.update({k: "" for k in ("scanner_used", "scanner_used_type", "scanner_used_id", "scanner_used_online",
                                   "scan_ref", "scan_title", "scan_launched", "scanner_note")})
         c["last_scanner_scan"] = e["scanner_scan"].get("start", "")
-        c["scan_route_last_hop"] = (e["route"][-1] + (" (private)" if totalai.is_private_host(e["route"][-1])
-                                                      else " (public)")) if e["route"] else ""
         c.update(sh.get(c["host_id"], {}))
 
     # scanner per candidate
@@ -906,7 +920,7 @@ def merge_scanner_records(hosts, csam, ev, d48, agent_hosts, empty, cutoff=None)
         if last_web >= since:                         # 'Host: <addr>:<port>' in web replies
             ea["reached"] = set(ea["reached"]) | (es["reached"] - net_pairs)
         if es["scanner_scan"].get("start", "") > ea["scanner_scan"].get("start", ""):
-            ea["scanner_scan"], ea["route"] = es["scanner_scan"], es["route"]
+            ea["scanner_scan"] = es["scanner_scan"]
         for q, t in es["last"].items():
             ea["last"][q] = max(ea["last"].get(q, ""), t)
         for (dh, port) in rows48:
@@ -1193,6 +1207,9 @@ def build_parser():
     sp.add_argument("--scan-years", type=int, default=1, choices=range(1, 6), metavar="N",
                     help=adv("new API only: read hosts last scanned in the past N years, one 12-month window per "
                              "call (default 1; raised automatically to cover --days)"))
+    sp.add_argument("--wide-host-selection", action="store_true",
+                    help=adv("also read hosts with any AI QID in tool/ai_ig_qids.json (GPU, AI apps, AI libraries), "
+                             "not only hosts with an MCP QID (48288, 5004519, 48301). More hosts, slower"))
     sp.add_argument("--min-confidence", choices=["confirmed", "likely", "potential"], default="likely",
                     help="lowest confidence to plan as create (default likely); lower ones are listed as skip")
     sc = sp.add_mutually_exclusive_group()
@@ -1525,7 +1542,7 @@ def cmd_check(a, stem=None):
                    300)
     if ok:
         report("OK", "VMDR host detections", "readable - " + ("hosts with QID 48288 found" if b"<HOST>" in r else
-                                                               "no host has QID 48288 yet (AI/MCP IG QIDs still used)"))
+                                                               "no host has QID 48288 yet (5004519 / 48301 still used)"))
     else:
         report("FAIL", "VMDR host detections", r, "the user needs VMDR API access (plan reads host detections)")
 

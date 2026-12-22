@@ -20,7 +20,19 @@ To upgrade, replace the whole folder but keep your `.env` and `out/`.
 ## 1.5.0 (2026-12-22)
 
 More MCP servers rated `likely`, one row per server, better names, paths, exposure and auth hints, all from data
-Qualys already collects. The CSV gains one column (`supporting`); existing CSVs and commands keep working.
+Qualys already collects, and fewer QIDs read. The tool is an interim bridge until the Qualys platform supports MCP
+servers natively, so it reads only the QIDs that help find or describe MCP servers. The CSV gains one column
+(`supporting`) and loses the read-only `scan_route_last_hop` column; existing CSVs and commands keep working.
+
+- **Hosts are selected by the MCP QIDs only.** Step 1 now reads hosts with QID 48288 (MCP Server Detected), 5004519
+  (MCP SDK Detected) or 48301 (MCP Inspector Detected), instead of every AI QID (GPU, AI apps, AI libraries). The AI
+  QIDs selected many hosts with no MCP server, whose evidence was then downloaded for nothing. The full AI list is
+  still in `tool/ai_ig_qids.json`: `plan --wide-host-selection` reads those hosts too.
+- **Fewer evidence QIDs.** QIDs that only repeated what another QID already gives are no longer read: containers
+  48206 and 370440 (45367 has the same list), listening sockets 45374 (45388 has the same ports), web replies 12230,
+  13910, 45266 and 86565 (48118 has the same scanned addresses; 45266 has none), Docker images 123782 (48207 has the
+  same images) and traceroute 45006, which only filled the `scan_route_last_hop` column. That column is removed;
+  `apply` never read it.
 
 - **One row per server.** When the network scanner keeps a separate host record for a machine's public address, it
   is joined to the agent's host record with the same public IP or DNS name. The scanner's open ports (QID 82023),
@@ -51,8 +63,8 @@ Qualys already collects. The CSV gains one column (`supporting`); existing CSVs 
 - **MCP naming judged on what runs.** `mcp` only in a folder name or a flag value of a command is labelled and kept
   at `potential`, and so is a command whose only MCP sign is a `--transport` flag (many other programs have one),
   unless QID 48288 flagged the process. `--spring.ai.mcp.server.enabled=false` is not an MCP server.
-- **Supporting evidence** (new `supporting` column): systemd units (QID 45460), Windows services (90065), Docker
-  images (48207, 123782) and installed software (993308), read in a second call: all of them for the hosts with an
+- **Supporting evidence** (new `supporting` column): systemd units (QID 45460), Windows services (90065), container
+  images (48207) and installed software (993308), read in a second call: all of them for the hosts with an
   MCP server candidate, and the service lists only for the other hosts with listening ports (for the service rule;
   up to 300 hosts in all, one call reads everything for them).
   They never change the confidence, and images and installed software never add a server. A server with no
@@ -69,8 +81,8 @@ Qualys already collects. The CSV gains one column (`supporting`); existing CSVs 
 - **Faster.** Scanner history (the VMDR scan list) is looked up only for MCP servers scanned with an internal
   appliance; external servers need no appliance. This saves several large scan fetches and avoids HTTP 409
   (API concurrency limit) retries.
-- README: a table of the QIDs used to select hosts and the QIDs read as evidence. The new evidence QIDs are read only
-  for the hosts already selected, never to select hosts.
+- README: a table of the QIDs used to select hosts and the QIDs read as evidence, and what each one is used for.
+  Evidence QIDs are read only for the hosts already selected, never to select hosts.
 
 ## 1.4.0 (2026-12-21)
 

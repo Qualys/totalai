@@ -279,6 +279,74 @@ class FetchCalls(unittest.TestCase):
         self.assertTrue(all("48288" in c["qids"].split(",") and c["show_results"] == "1" for c in scoped))
 
 
+class HostSelection(unittest.TestCase):
+    """Step 1 selects hosts by the MCP QIDs only; --wide-host-selection adds every AI QID in ai_ig_qids.json."""
+
+    def _step1_qids(self, **kw):
+        import types
+        import mcp_detect_to_scan as m2t
+        calls = []
+        def fake(api, auth, params, what, save_dir=None, fatal=True):
+            calls.append(dict(params))
+            return [b"<R/>"]
+        old = m2t.prep.vm_detections
+        m2t.prep.vm_detections = fake
+        try:
+            m2t.fetch(types.SimpleNamespace(**dict(dict(from_xml=None, ids=None, ips=None, tags=None, save_xml=None),
+                                                   **kw)), "https://qualysapi.example", "x")
+        finally:
+            m2t.prep.vm_detections = old
+        self.assertEqual(len(calls), 1)                              # no host found: step 2 is not called
+        return calls[0]["qids"].split(",")
+
+    def test_default_is_the_mcp_qids(self):
+        import mcp_detect_to_scan as m2t
+        self.assertEqual(m2t.ai_qids(), ["48288", "48301", "5004519"])
+        self.assertEqual(self._step1_qids(), ["48288", "48301", "5004519"])
+        self.assertEqual(self._step1_qids(wide_host_selection=False), ["48288", "48301", "5004519"])
+
+    def test_wide_host_selection_adds_the_ai_list(self):
+        import json
+        import mcp_detect_to_scan as m2t
+        with open(m2t.AI_QIDS_FILES[0]) as f:
+            listed = set(json.load(f)["qids"])
+        wide = self._step1_qids(wide_host_selection=True)
+        self.assertEqual(set(wide), listed | set(m2t.MCP_SELECT_QIDS))
+        self.assertIn("45649", wide)                                 # GPU: only with the flag
+        self.assertNotIn("45649", m2t.ai_qids())
+
+    def test_wide_host_selection_on_the_new_api(self):
+        import types
+        import mcp_detect_to_scan as m2t
+        bodies = []
+        old = m2t.prep.hld_detections
+        m2t.prep.hld_detections = lambda gw, tok, body, *a, **k: bodies.append(body) or [b"<R/>"]
+        try:
+            for wide in (False, True):
+                m2t.fetch(types.SimpleNamespace(from_xml=None, ids=None, ips=None, tags=None, save_xml=None,
+                                                vm_api="new", scan_years=1, days=30, wide_host_selection=wide),
+                          "https://api.example", "x", "https://gw.example", "tok")
+        finally:
+            m2t.prep.hld_detections = old
+        self.assertEqual(sorted(bodies[0]["qidFilter"]["includeQids"]), [48288, 48301, 5004519])
+        self.assertGreater(len(bodies[1]["qidFilter"]["includeQids"]), 3)
+
+    def test_plan_flag(self):
+        import mcp_detect_to_scan as m2t
+        ap = m2t.build_parser()
+        self.assertFalse(ap.parse_args(["plan"]).wide_host_selection)
+        self.assertTrue(ap.parse_args(["plan", "--wide-host-selection"]).wide_host_selection)
+
+    def test_evidence_qids_not_read(self):
+        """QIDs that added nothing to any MCP row are not read (containers, listening, web replies, images,
+        traceroute)."""
+        read = set(mev.EVIDENCE_QIDS.split(",")) | set(mev.SUPPORT_QIDS)
+        for q in ("48206", "370440", "45374", "12230", "13910", "45266", "86565", "45006", "123782"):
+            self.assertNotIn(q, read)
+        for q in ("45367", "45388", "45472", "48118", "82023", "45038", "45460", "90065", "48207", "993308"):
+            self.assertIn(q, read)
+
+
 def collapse(text):
     """RESULTS as the new host detection API returns it: blank lines removed."""
     import re
@@ -768,7 +836,7 @@ class ListenersAndContainers(unittest.TestCase):
                                                                  "/usr/local/bin/uvx mcp-server-time@1 --port 9311"))))
         ev = dict(processes={k: dict(v, qid="45565", last="x") for k, v in procs.items()},
                   containers=[dict(name="t", image="mcp/time", command="mcp-server-time", status="Up 1 h", pub=[],
-                                   unpub=[], qid="370440", last="x")],
+                                   unpub=[], qid="45367", last="x")],
                   listening={"9311"}, net_open=set(), has_listen_data=True, last={})
         self.assertEqual(mev.host_candidates(ev)[0]["9311"]["path"], "/sse")
 
@@ -778,7 +846,7 @@ class MergeScannerRecord(unittest.TestCase):
         sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tool"))
         import mcp_detect_to_scan as m
         empty = dict(processes={}, containers=[], listening=set(), net_open=set(), reached=set(), last={},
-                     has_listen_data=False, scanner_scan={}, route=[], portless=[], listen_owner={})
+                     has_listen_data=False, scanner_scan={}, portless=[], listen_owner={})
         hosts = {"1": dict(ip="10.0.0.5", public_ip="198.51.100.7", asset_id="a1"),
                  "2": dict(ip="198.51.100.7", dns="public-198-51-100-7.example")}
         ev = {"1": dict(empty, processes={"9000": {}}, has_listen_data=True),
@@ -793,7 +861,7 @@ class MergeScannerRecord(unittest.TestCase):
     def test_shared_address_is_not_merged(self):
         import mcp_detect_to_scan as m
         empty = dict(processes={}, containers=[], listening=set(), net_open=set(), reached=set(), last={},
-                     has_listen_data=False, scanner_scan={}, route=[], portless=[], listen_owner={})
+                     has_listen_data=False, scanner_scan={}, portless=[], listen_owner={})
         hosts = {"1": dict(public_ip="198.51.100.7"), "3": dict(public_ip="198.51.100.7"), "2": dict(ip="198.51.100.7")}
         ev = {"1": dict(empty), "3": dict(empty), "2": dict(empty)}
         self.assertEqual(m.merge_scanner_records(hosts, {}, ev, {}, {"1", "3"}, empty), {})
@@ -992,7 +1060,7 @@ class SupportingEvidence(unittest.TestCase):
 # ---------------------------------------------------------------- review of 1.5.0: regression tests
 def _empty_ev():
     return dict(processes={}, containers=[], listening=set(), net_open=set(), reached=set(), last={},
-                has_listen_data=False, scanner_scan={}, route=[], portless=[], listen_owner={}, loopback_procs=[])
+                has_listen_data=False, scanner_scan={}, portless=[], listen_owner={}, loopback_procs=[])
 
 
 def _cands(procs_text, listening, **kw):

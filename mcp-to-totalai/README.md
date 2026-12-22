@@ -1,7 +1,8 @@
 # mcp-to-totalai: scan your MCP servers with Qualys TotalAI
 
 This tool finds MCP (Model Context Protocol) servers in your Qualys VMDR data, onboards them as TotalAI MCP assets
-and launches TotalAI scans against them.
+and launches TotalAI scans against them. It is an interim bridge until the Qualys platform supports MCP servers
+natively, so it is kept small: it reads only the QIDs that help find MCP servers or describe them.
 
 ```
 check  ──►  plan  ──►  review the CSV (optional)  ──►  apply  ──►  status
@@ -116,15 +117,18 @@ This writes `out/mcp-<date-time>.csv`, one row per MCP server, and prints a summ
 | `--vm-api` | `auto` (default), `new` or `classic`: which VMDR host detection API to read. See [VMDR detection API](#vmdr-detection-api) |
 | `--scan-years N` | New API only: read hosts last scanned in the past N years (default 1, up to 5) |
 | `--days N` | Only detections found in the last N days, filtered by Qualys (default 30; `0` = all) |
+| `--wide-host-selection` | Also read hosts with any AI QID in `tool/ai_ig_qids.json`, not only hosts with an MCP QID. More hosts, slower; use it if an MCP host has none of 48288 / 5004519 / 48301 |
 
 What `plan` does:
 
-1. **Finds hosts.** These are hosts with QID 48288 (MCP Server Detected) or any AI / MCP information-gathering QID.
+1. **Finds hosts.** These are hosts with an MCP QID: 48288 (MCP Server Detected), 5004519 (MCP SDK Detected) or
+   48301 (MCP Inspector Detected). `--wide-host-selection` also reads hosts with any AI QID (GPU, AI apps, AI
+   libraries) in `tool/ai_ig_qids.json`.
 2. **Collects evidence** for those hosts (see [QIDs plan reads](#qids-plan-reads)):
    - running processes, including the MCP processes the Cloud Agent lists in QID 48288, Docker containers (image and
      published ports), listening ports and open TCP services;
    - supporting evidence, in a second call only for the hosts that need it: services (systemd units, Windows
-     services), Docker images and installed software for hosts with an MCP server candidate, and the service lists
+     services), container images and installed software for hosts with an MCP server candidate, and the service lists
      only for the other hosts with listening ports (up to 300 hosts in all, one call reads everything for them);
    - CSAM open ports and cloud instance state;
    - for private MCP servers, which scanner last scanned the host.
@@ -166,17 +170,19 @@ Out of scope:
 
 Only the first step selects hosts, and it reads host IDs only. Everything else is read just for the hosts it
 selected, so the evidence QIDs add no subscription-wide read. The supporting-evidence QIDs are read in a second call,
-only for hosts with an MCP server candidate (the service lists also for hosts with listening ports).
+only for hosts with an MCP server candidate (the service lists also for hosts with listening ports). Each QID below
+either finds MCP servers or sets a column of the plan; QIDs that only repeated what another QID already gives are
+not read.
 
 | Use | QIDs |
 |---|---|
-| Select hosts (step 1, host IDs only) | QID 48288 and the AI / MCP information-gathering QIDs in `tool/ai_ig_qids.json` (64 QIDs, including 5004519 MCP SDK Detected) |
+| Select hosts (step 1, host IDs only) | 48288 MCP Server Detected, 5004519 MCP SDK Detected, 48301 MCP Inspector Detected. With `--wide-host-selection`: also the AI QIDs in `tool/ai_ig_qids.json` |
 | MCP handshake, and MCP processes seen by the agent | 48288 (with a port: network handshake; without a port: the agent's process lines) |
 | Processes | 45517 (Windows), 45551, 45565 (Linux), 45594 (macOS) |
-| Docker containers | 45367, 48206, 370440 |
-| Listening ports | 45472 (Windows), 45388, 45374 (Linux) |
-| Network scan | 82023 open TCP services; 12230, 13910, 48118, 45266, 86565 (address the scanner reached); 45038 scan time; 45006 traceroute |
-| Supporting evidence only | 45460 systemd units, 90065 Windows services, 48207 and 123782 Docker images, 993308 installed software |
+| Docker containers | 45367 |
+| Listening ports | 45472 (Windows), 45388 (Linux) |
+| Network scan | 82023 open TCP services (exposure); 48118 address the scanner reached (exposure); 45038 scan time (which scanner last scanned the host) |
+| Supporting evidence only | 45460 systemd units, 90065 Windows services (both also feed the service rule), 48207 container images, 993308 installed software |
 
 ### 4. Review the CSV (optional)
 
@@ -302,10 +308,10 @@ Each `plan` writes a new CSV, so earlier runs are kept.
 - **Run time.** `plan` uses the new VMDR host detection API when your subscription has it, which is several times
   faster: see [VMDR detection API](#vmdr-detection-api). With the classic API, each VMDR detection call reads every host in its scope before it answers, however few hosts match:
   a minute or more on any subscription, and hours on one with hundreds of thousands of hosts. So `plan` reads the
-  whole subscription only once, for host IDs only (hosts with QID 48288 or another AI/MCP QID), and then reads the
+  whole subscription only once, for host IDs only (hosts with an MCP QID), and then reads the
   QID 48288 results and the evidence for just those hosts, one call per 300 hosts. On a very large subscription,
-  narrow even that first call with `--tags`: for example a dynamic tag with a "Vuln (QID) Exist" rule for QID 48288
-  and the AI QIDs, or one tag per business unit or cloud account. Try it on a few hosts first with `--ips` / `--ids`.
+  narrow even that first call with `--tags`: for example a dynamic tag with a "Vuln (QID) Exist" rule for QIDs
+  48288, 5004519 and 48301, or one tag per business unit or cloud account. Try it on a few hosts first with `--ips` / `--ids`.
 - **Timeouts.** One VMDR request may take up to 900 seconds (`QUALYS_API_TIMEOUT` to change it). A page that times
   out is asked for again with half as many hosts (pages are otherwise up to 500 hosts, 300 in the evidence step).
 - **A failed evidence batch** no longer stops `plan`: the other batches are read, the CSV is written, and `plan`
