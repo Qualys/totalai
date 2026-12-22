@@ -90,11 +90,106 @@ def command_only(line):
     return redact(command_of(line))
 
 
+# directory part of a path argument ('/opt/mcp-tools/venvs/x/bin/python' -> 'python', 'C:\\a\\mcp-x\\b.exe' -> 'b.exe').
+# npm scopes ('@modelcontextprotocol/server-x') are kept: they are package names, not folders.
+DIR_PART = re.compile(r"(?<![\w@.-])(?:[A-Za-z]:\\|\.{0,2}/|~/|\\\\)(?:[^\s\\/'\"]*[\\/])+")
+
+
+def strip_dirs(cmd):
+    return DIR_PART.sub("", cmd or "")
+
+
 def is_mcp_command(cmd):
-    """MCP-named command (argv only, env already removed), not a log/tail/grep/runner, not just an mcp-named file."""
-    if NOT_SERVER.search(cmd):
-        return False
-    return bool(MCP_CMD.search(MCP_FILE_ONLY.sub(" ", cmd)))
+    """MCP-named command (argv only, env already removed), not a log/tail/grep/runner, not just an mcp-named file.
+    True also when 'mcp' is only in a folder name - mcp_strength() tells the two apart."""
+    return bool(mcp_strength(cmd))
+
+
+_INTERP = re.compile(r"^(python[\d.]*|pythonw|py|node|nodejs|bun|deno|java|javaw|ruby|php|dotnet|perl|uv|uvx|npx|npm|"
+                     r"pnpm|yarn|pipx|bash|sh|dash|zsh|cmd|pwsh|powershell|env|nohup|sudo|tsx|ts-node)(\.exe|\.cmd)?$", re.I)
+_SUBCMD = {"exec", "run", "dlx", "x", "tool", "start", "--", "-y", "--yes", "/c", "-c"}
+
+
+def _tokens(cmd):
+    return [t.strip("'\"") for t in re.findall(r'"[^"]*"|\'[^\']*\'|\S+', cmd or "")]
+
+
+def _ident(tok):
+    """the name a path / package token stands for: node_modules/<pkg>, pipx venvs/<pkg>, uv tools/<pkg>,
+    site-packages/<pkg>, else the file name."""
+    m = re.search(r"node_modules[\\/]((?:@[\w.-]+[\\/])?[\w.-]+)", tok) or \
+        re.search(r"(?:pipx[\\/]venvs|uv[\\/]tools|site-packages|dist-packages)[\\/]([\w.-]+)", tok)
+    if m and m.group(1) not in (".bin",):
+        return m.group(1).replace("\\", "/")
+    return re.split(r"[\\/]", tok)[-1]
+
+
+def identity(cmd, depth=0):
+    """Names the command line runs as: program, script, module (-m), jar (-jar), npx / uvx package, docker image,
+    and the child of an MCP bridge. Folders and flag values are NOT identities."""
+    toks = _tokens(cmd)
+    if not toks or depth > 3:
+        return []
+    ids = [_ident(toks[0])]
+    i = 1
+    while _INTERP.match(re.split(r"[\\/]", toks[0])[-1]) and i < len(toks):
+        t = toks[i]
+        if t in ("-m", "-jar") and i + 1 < len(toks):
+            ids.append(_ident(toks[i + 1]))
+            break
+        if t in ("-c", "/c") and i + 1 < len(toks):          # sh -c '...': the last command of the string
+            ids += identity(re.split(r"&&|;|\|", " ".join(toks[i + 1:]))[-1], depth + 1)
+            break
+        if t.startswith("-") or t.lower() in _SUBCMD or "=" in t:
+            i += 1
+            continue
+        ids.append(_ident(t))
+        if _INTERP.match(re.split(r"[\\/]", t)[-1]):        # 'env python x.py', 'npm exec ...'
+            ids += identity(" ".join(toks[i:]), depth + 1)
+        break
+    m = re.search(r"(?<!\S)--(?:name|server-name)[ =]['\"]?([\w@./-]+)", cmd)
+    if m:
+        ids.append(m.group(1))                                  # the name the server is started under
+    m = re.search(r"\b(?:docker|podman)(?:\.exe)?\s+run\s+(.*)", cmd)
+    if m:
+        img = next((t for t in m.group(1).split() if not t.startswith("-") and "=" not in t and
+                    re.fullmatch(r"[\w.-]+(?::\d+)?/[\w./-]+(?::[\w.-]+|@sha256:\w+)?", t)), "")
+        if img:
+            ids.append(img)
+    for t in toks:
+        if re.search(r"supergateway|mcp-proxy|@modelcontextprotocol/", t, re.I):
+            ids.append(_ident(t) if not t.startswith("@") else t)
+    m = re.search(r"(?:supergateway\S*\s+--stdio|mcp-proxy\S*\s.*?\s--)\s+(.+)", cmd)
+    if m:
+        ids += identity(m.group(1), depth + 1)
+    return ids
+
+
+# MCP transport flags of servers and bridges ('--transport sse', '--outputTransport', '--spring.ai.mcp.server.*')
+MCP_FLAG = re.compile(r"(?<!\S)--?transport[ =]['\"]?(sse|stdio|streamable[\w-]*|http|both)\b|(?<!\S)--outputTransport\b|"
+                      r"--spring\.ai\.mcp\.server\.(?!enabled=false)", re.I)
+
+
+def mcp_strength(cmd):
+    """'name': the program, script, module, package, image or bridge child is named for MCP; 'flag': an MCP transport
+    flag; 'folder': 'mcp' only in a folder or a flag value (an install folder such as /opt/mcp-tools/ holds non-MCP
+    programs too); '': no MCP name at all."""
+    if NOT_SERVER.search(cmd) or re.search(r"--spring\.ai\.mcp\.server\.enabled=false", cmd):
+        return ""
+    body = MCP_FILE_ONLY.sub(" ", cmd)
+    if not re.search(r"mcp|supergateway|modelcontextprotocol", body, re.I) and not MCP_FLAG.search(body):
+        return ""                                   # fast path: nothing MCP-like at all
+    ids = " ".join(MCP_FILE_ONLY.sub(" ", x) for x in identity(body))
+    if MCP_CMD.search(ids) or MCP_EXE.search(ids) or re.search(r"(?<![\w.-])mcp(?![\w.-])", ids, re.I):
+        return "name"
+    if MCP_FLAG.search(body):
+        return "flag"
+    return "folder" if MCP_CMD.search(body) else ""
+
+
+# an executable / script / jar whose own file name has 'mcp' in it, also joined to other words ('mcpgo-x',
+# 'McpServerApp.exe', 'spring-mcp-app.jar', 'rmcp-server')
+MCP_EXE = re.compile(r"(?<![\w.-])[\w.-]*mcp[\w.-]*(?:\.(?:exe|jar|py|js|mjs|cjs|dll|rb|php))?(?![\w.-])", re.I)
 
 
 def process_rows(text):
@@ -132,11 +227,43 @@ PORT_RX = re.compile(r"(?:(?<![A-Za-z0-9_])(?!(?:" + _OTHER + r")_PORT=)(?:[A-Za
                      r"--baseUrl[ =]\S*?:)" + _V, re.I)
 
 
+# listen address flags: -addr 0.0.0.0:8080, --listen [::]:9000, --bind host:port, --urls http://0.0.0.0:5000,
+# --server.port=8080 (Spring), --http-port 8000
+ADDR_FLAG = re.compile(r"(?<!\S)(?:--?(?:addr|address|listen|bind|host-port|http-addr|http\.addr))[ =]['\"]?"
+                       r"(?:https?://)?(\[[0-9a-fA-F:]*\]|[\w.-]*):(\d{2,5})\b|"
+                       r"(?<!\S)--urls[ =]['\"]?https?://(\[[0-9a-fA-F:]*\]|[^\s:/;'\"]+):(\d{2,5})\b|"
+                       r"(?<!\S)--(?:server\.port|http-port|http\.port|listen-port)[ =](\d{2,5})\b", re.I)
+
+
+def addr_in(cmd):
+    """(bind host, port) from a listen-address flag, ('', '') if none."""
+    m = ADDR_FLAG.search(cmd or "")
+    if not m:
+        return "", ""
+    g = m.groups()
+    return (g[0] or g[2] or "").strip("[]"), g[1] or g[3] or g[4]
+
+
 def port_in(cmd):
-    """MCP listen port in a command line: --port, then MCP_PORT= / FASTMCP_PORT=, then PORT= / SERVER_PORT= /
-    --baseUrl (DB_PORT= and other services' ports never count). '' if none."""
-    m = PORT_FLAG.search(cmd) or PORT_MCP.search(cmd) or PORT_RX.search(cmd)
+    """MCP listen port in a command line: --port, then a listen address (-addr host:port, --urls, --server.port=),
+    then MCP_PORT= / FASTMCP_PORT=, then PORT= / SERVER_PORT= / --baseUrl (DB_PORT= and other services' ports never
+    count). '' if none."""
+    m = PORT_FLAG.search(cmd)
+    if m:
+        return m.group(1)
+    a = addr_in(cmd)[1]
+    if a:
+        return a
+    m = PORT_MCP.search(cmd) or PORT_RX.search(cmd)
     return m.group(1) if m else ""
+
+
+LOOPBACK = ("127.0.0.1", "localhost", "::1", "[::1]")
+
+
+def bind_of(cmd):
+    """Bind host from --host / a listen address ('' if none)."""
+    return (re.search(r"(?<!\S)--?host[ =]['\"]?([^\s'\"]+)", cmd) or [None, ""])[1] or addr_in(cmd)[0]
 
 
 def _txt(d):
@@ -144,24 +271,95 @@ def _txt(d):
 
 
 def mcp_name(cmd):
+    """A readable server name from a command line: --name, the image of 'docker run', the npx / uvx package, the
+    supergateway / mcp-proxy child, an MCP-named package or script."""
+    m = re.search(r"(?<!\S)--(?:name|server-name)[ =]['\"]?([\w@./-]+)", cmd)
+    if m:
+        return m.group(1)
+    m = re.search(r"\bdocker(?:\.exe)?\s+run\s+(.*)", cmd)
+    if m:
+        img = next((t for t in m.group(1).split() if not t.startswith("-") and "=" not in t and
+                    re.fullmatch(r"[\w.-]+(?::\d+)?/[\w./-]+(?::[\w.-]+|@sha256:\w+)?", t)), "")
+        if img:
+            return re.sub(r"[:@].*$", "", img.rsplit("/", 1)[-1])
+    m = re.search(r"(?:\bnpx(?:\.cmd)?(?:\s+-y|\s+--yes)?|\bnpm\s+exec|\buvx|\bpipx\s+run)\s+(@?[\w.-]+(?:/[\w.-]+)?)", cmd)
+    if m and not re.match(r"(supergateway|mcp-proxy)(@|$)", m.group(1)):
+        return re.sub(r"(?<=.)@.*$", "", m.group(1)).rsplit("/", 1)[-1]
+    m = re.search(r"(?<!\S)-m\s+([\w.]*mcp[\w.]*)", cmd, re.I)       # python -m mcp_server_fetch
+    if m:
+        return m.group(1)
+    m = re.search(r"(?:supergateway\S*\s+--stdio|mcp-proxy\S*\s.*?\s--)\s+['\"]?(.+)", cmd)
+    if m:
+        inner = mcp_name(m.group(1))
+        if inner:
+            return inner
     for rx in (r"@modelcontextprotocol/(server-[\w.-]+)", r"\b(mcp-server-[\w.-]+)", r"\b([\w.-]+-mcp)\b",
-               r"\b(\w+_mcp):app", r"\b(mcpserver):app", r"supergateway\S*\s+--stdio\s+['\"^]*([\w@/.-]+)"):
+               r"\b(\w+_mcp):app", r"\b(mcpserver):app", r"supergateway\S*\s+--stdio\s+['\"^]*(?:[\w@.:-]*[\\/])*([\w@.-]+)"):
         m = re.search(rx, cmd, re.I)
         if m and m.group(1).lower() not in ("npx", "node", "uvx", "python", "python3"):
+            return m.group(1)
+    m = re.search(r"(?<![\w.-])([\w.-]*mcp[\w.-]*)\.(?:py|js|mjs|jar|exe|dll|rb|php)\b", strip_dirs(cmd), re.I)
+    if m:
+        return m.group(1)
+    # the program itself is MCP-named ('/usr/local/bin/mcpgo-server', 'McpServer.exe')
+    return next((re.sub(r"\.(exe|jar|py|js|mjs)$", "", x, flags=re.I) for x in identity(cmd)[:3]
+                 if re.search(r"mcp", x, re.I) and x.lower() not in ("mcp", "mcp-proxy")), "")
+
+
+def _flag(cmd, *names):
+    for n in names:
+        m = re.search(r"(?<!\S)--?" + n + r"[ =]['\"]?(/[^\s'\"]*)", cmd)
+        if m:
             return m.group(1)
     return ""
 
 
 def transport_of(cmd):
-    """-> (transport, path, path_known)"""
+    """-> (transport, path, path_known). The path comes from the command line (--path, --streamableHttpPath,
+    --ssePath, ...) or from a bridge's fixed default (supergateway, mcp-proxy); otherwise /mcp is assumed."""
+    sg = re.search(r"supergateway", cmd, re.I)
     tr = (re.search(r"--outputTransport[ =]['\"]?(\w+)", cmd) or [None, ""])[1].lower()
-    if tr.startswith("streamable"):
-        return "streamable-http", "/mcp", True
-    if re.search(r"supergateway", cmd, re.I):
+    if sg and re.search(r"(?<!\S)--stdio\b", cmd):
+        if tr.startswith("streamable"):
+            return "streamable-http", _flag(cmd, "streamableHttpPath") or "/mcp", True
+        if tr == "ws":
+            return "websocket", _flag(cmd, "messagePath") or "/message", True
+        return "sse", _flag(cmd, "ssePath") or "/sse", True
+    explicit = _flag(cmd, "path", "mount-path", "http-path", "streamable-http-path", "endpoint", "sse-path",
+                     "ssePath", "streamableHttpPath", "base-path")
+    t = (re.search(r"(?<!\S)--?transport[ =]['\"]?([\w-]+)", cmd) or [None, ""])[1].lower()
+    transport = "sse" if t == "sse" else ("streamable-http" if t in ("http", "streamable", "streamable-http",
+                                                                     "streamablehttp", "both") else "unknown")
+    if explicit:
+        return transport if transport != "unknown" else "streamable-http", explicit, True
+    if re.search(r"(?<![\w-])mcp-proxy(?:\.exe)?['\"]?\s+(?:--?[\w-]+(?:[ =](?!-)\S+)?\s+)*?--port\b", cmd):
+        return "streamable-http", "/mcp", True            # mcp-proxy server mode: /mcp (and /sse)
+    m = re.search(r"@modelcontextprotocol/server-everything\S*\s+(streamableHttp|sse)\b", cmd)
+    if m:
+        return ("sse", "/sse", True) if m.group(1) == "sse" else ("streamable-http", "/mcp", True)
+    if transport == "sse":
         return "sse", "/sse", True
-    if re.search(r"--transport[ =](sse)\b", cmd, re.I):
-        return "sse", "/sse", True
-    return "unknown", "/mcp", False
+    return transport, "/mcp", False
+
+
+# auth required, from the command line (read BEFORE redaction; only the kind is kept, never a value)
+AUTH_KINDS = r"(bearer|api-?key(?:-query)?|oauth[\w-]*|jwt[\w-]*|basic|digest|cookie|sigv4|xauth|mtls|sso|token)"
+
+
+def auth_of(cmd):
+    """'bearer' / 'api-key' / 'oauth' / ... when the command line says the server needs auth, '' otherwise."""
+    if re.search(r"(?<!\S)--no-auth\b|(?<!\S)--auth[ =](none|off|disabled|false)\b", cmd, re.I):
+        return ""
+    m = re.search(r"(?<!\S)--auth(?:-type|-mode)?[ =]['\"]?" + AUTH_KINDS + r"\b", cmd, re.I)
+    if m:
+        return m.group(1).lower()
+    if re.search(r"(?<!\S)--(?:apiKey|api-key|api_key)\b", cmd):
+        return "api-key"
+    if re.search(r"(?<!\S)--(?:oauth[\w-]*|jwt-public-key|jwks[\w-]*)\b", cmd, re.I):
+        return "oauth"
+    if re.search(r"(?<!\S)--(?:token-file|auth-token|bearer-token)\b", cmd, re.I):
+        return "token"
+    return ""
 
 
 # ---------------------------------------------------------------- parsers
@@ -169,20 +367,49 @@ def parse_processes(text):
     """Running-process RESULTS -> {port: dict(server, cmd, transport, path, path_known)} (listeners only)."""
     out = {}
     for cmd, full in process_rows(re.sub(r"\^+", "", text)):
-        if not is_mcp_command(cmd):                             # argv only: env values never match
+        strength = mcp_strength(cmd)                            # argv only: env values never match
+        if not strength:
             continue
         port = port_in(cmd) or port_in(full)                    # --port first, then MCP_PORT= etc. in the env
         if not port:
+            if strength in ("name", "flag"):                    # may still own a listener (Windows netstat -b)
+                out.setdefault("portless", []).append(dict(cmd=cmd, exe=_exe(cmd)))
             continue                                            # stdio / no listener -> not scannable
-        bind = (re.search(r"--host[ =]([^\s'\"]+)", cmd) or [None, ""])[1]
-        if bind in ("127.0.0.1", "localhost", "::1"):
+        if bind_of(cmd) in LOOPBACK:
             continue
         transport, path, known = transport_of(cmd)
         safe = redact(cmd)[:300]                                # what reaches the CSV / log
-        e = out.setdefault(port, dict(server="", cmd=safe, transport=transport, path=path, path_known=known))
+        e = out.setdefault(port, dict(server="", cmd=safe, transport=transport, path=path, path_known=known,
+                                      strength=strength, auth=auth_of(cmd)))
         e["server"] = e["server"] or mcp_name(cmd)
+        e["auth"] = e.get("auth") or auth_of(cmd)
+        if strength == "name" and e.get("strength") != "name" or strength == "flag" and e.get("strength") == "folder":
+            e.update(cmd=safe, strength="name")
         if known and not e["path_known"]:
             e.update(cmd=safe, transport=transport, path=path, path_known=True)
+    return out
+
+
+def _exe(cmd):
+    """basename of the program of a command line (quotes removed), lower case."""
+    first = (re.match(r"\s*\"([^\"]+)\"|\s*(\S+)", cmd or "") or [None, "", ""])
+    tok = first.group(1) or first.group(2) or ""
+    return re.split(r"[\\/]", tok)[-1].lower()
+
+
+def parse_listen_owners(text):
+    """Windows 'netstat -abn' (45472): the line after a LISTENING socket names its program ([node.exe]).
+    -> {port: exe} for non-loopback listeners whose owner is known."""
+    out, last = {}, None
+    for l in text.splitlines():
+        m = re.match(r"\s*TCP\s+(\[?[\d.:a-fA-F*]*\]?):(\d+)\s+\S+\s+LISTENING", l)
+        if m:
+            last = None if re.match(r"\[?(127\.|::1\]?$)", m.group(1)) else m.group(2)
+            continue
+        m = re.match(r"\s*\[([^\]]+)\]\s*$", l)
+        if m and last:
+            out.setdefault(last, m.group(1).lower())
+            last = None
     return out
 
 
@@ -229,14 +456,20 @@ def parse_containers(text):
     return out
 
 
-def parse_listening(text):
-    """netstat / ss output -> {tcp ports listening on a non-loopback address}"""
+def parse_listening(text, loopback=None):
+    """netstat / ss output -> {tcp ports listening on a non-loopback address}; loopback (a set) collects the ports
+    seen on a loopback address."""
     ports = set()
     for l in text.splitlines():
         if not re.search(r"\bLISTEN(ING)?\b", l):
             continue
-        m = re.search(r"(?:^|\s)(\[?[\d.:a-fA-F*]*\]?):(\d+)\s", l)
-        if m and not re.match(r"\[?(127\.|::1\]?$|localhost)", m.group(1)):
+        m = re.search(r"(?:^|\s)(\[?[\d.:a-fA-F*%\w]*?\]?):(\d+)\s", l)
+        if not m:
+            continue
+        if re.match(r"\[?(127\.|::1\]?$|localhost|\[::ffff:127\.)", m.group(1)):
+            if loopback is not None:
+                loopback.add(m.group(2))
+        else:
             ports.add(m.group(2))
     return ports
 
@@ -316,11 +549,14 @@ def collect(pages):
             hid = (h.findtext("ID") or "").strip()
             e = ev.setdefault(hid, dict(processes={}, containers=[], listening=set(), net_open=set(),
                                         reached=set(), last={}, has_listen_data=False, scanner_scan={},
-                                        route=[]))
+                                        route=[], portless=[], listen_owner={}))
             for d in h.iter("DETECTION"):
                 q, t, last = d.findtext("QID"), _txt(d), (d.findtext("LAST_FOUND_DATETIME") or "").strip()
                 if q in PROCESS_QIDS:
-                    for port, p in parse_processes(t).items():
+                    procs = parse_processes(t)
+                    for p in procs.pop("portless", []):
+                        e["portless"].append(dict(p, qid=q, last=last))
+                    for port, p in procs.items():
                         p.update(qid=q, last=last)
                         old = e["processes"].get(port)
                         if not old or (p["path_known"] and not old["path_known"]) or last > old["last"]:
@@ -331,7 +567,8 @@ def collect(pages):
                             if not any(x["name"] == c["name"] for x in e["containers"]):
                                 e["containers"].append(dict(c, qid=q, last=last))
                 elif q in LISTEN_QIDS:
-                    e["listening"] |= parse_listening(t)
+                    e["listening"] |= parse_listening(t, e.setdefault("loopback", set()))
+                    e["listen_owner"].update(parse_listen_owners(t))
                     e["has_listen_data"] = True
                 elif q in NET_OPEN_QIDS:
                     e["net_open"] |= parse_open_tcp(t)
@@ -354,7 +591,7 @@ def is_mcp_container(c):
 
 
 def host_candidates(ev, csam_ports=frozenset()):
-    """One host's evidence -> {host_port: candidate} from containers and processes."""
+    """One host's evidence -> {host_port: candidate} from containers, processes and (Windows) listener owners."""
     out, notes = {}, []
     up = lambda port: port in ev["listening"] or port in ev["net_open"] or port in csam_ports
     for c in ev["containers"]:
@@ -375,30 +612,52 @@ def host_candidates(ev, csam_ports=frozenset()):
                            f"(e.g. nginx) - path may differ")
             if not known:
                 why.append("MCP path not in the command - /mcp assumed")
-            out[hp] = dict(port=hp, path=path, transport=transport, server=c["name"] or mcp_name(c["command"]),
-                           image=c["image"], cport=cp, front=front,
+            out[hp] = dict(port=hp, path=path, transport=transport, server=mcp_name(c["command"]) or c["name"],
+                           image=c["image"], cport=cp, front=front, auth_hint=auth_of(c["command"]),
                            source=f"container QID {c['qid']}", confidence=conf, last_found=c["last"],
                            evidence=f"container {c['name']} ({c['image']}) {hp}->{cp}: {redact(c['command'])[:200]}",
                            note="; ".join(why))
-    covered = {cp for c in ev["containers"] if is_mcp_container(c) for _, cp in c["pub"]} | \
+    # inner ports of MCP containers: a process with that port runs INSIDE the container (its host row is above)
+    covered = {cp for c in ev["containers"] if is_mcp_container(c) for hp, cp in c["pub"] if hp != cp} | \
               {u for c in ev["containers"] if is_mcp_container(c) for u in c["unpub"]}
-    in_container = lambda port, cmd: any(
-        is_mcp_container(c) and (re.search(rf"\b{port}\b", c["command"]) or
-                                 (mcp_name(cmd) and mcp_name(cmd) in c["command"]))
-        for c in ev["containers"])
-    for port, p in ev["processes"].items():
-        if port in out or port in covered or in_container(port, p["cmd"]):
+    procs = dict(ev["processes"])
+    # Windows: a listener whose owner program is MCP-named, for a process with no port on its command line
+    for port, exe in ev.get("listen_owner", {}).items():
+        if port in procs or port in out or not MCP_EXE.search(exe) or NOT_SERVER.search(exe):
+            continue
+        p = next((x for x in ev.get("portless", []) if x["exe"] == exe), None)
+        cmd = p["cmd"] if p else exe
+        transport, path, known = transport_of(cmd)
+        procs[port] = dict(server=mcp_name(cmd) or re.sub(r"\.exe$", "", exe), cmd=redact(cmd)[:300],
+                           transport=transport, path=path, path_known=known, strength="name",
+                           auth=auth_of(cmd), qid=(p or {}).get("qid", "45472"), last=(p or {}).get("last", ""),
+                           owner=f"listener owner [{exe}] (netstat -b)")
+        if not procs[port]["last"]:
+            procs[port]["last"] = ev["last"].get("45472", "")
+    loop_only = ev.get("loopback", set()) - ev["listening"] - ev["net_open"] - set(csam_ports)
+    for port, p in procs.items():
+        if port in out or port in covered:
             continue                                   # served from a container: the container row is the truth
+        if port in loop_only:
+            notes.append(f"{p['server'] or 'MCP process'} listens on {port} on loopback only (not scannable)")
+            continue
+        notes_p = [p["owner"]] if p.get("owner") else []
         if ev["has_listen_data"] and port not in ev["listening"] and port not in csam_ports \
                 and port not in ev["net_open"]:
-            conf, note = "potential", "agent does not see this port listening on the host"
+            conf = "potential"
+            notes_p.append("agent does not see this port listening on the host")
         else:
-            conf, note = ("likely" if up(port) else "potential"), ""
+            conf = "likely" if up(port) else "potential"
         if not p["path_known"]:
-            conf, note = "potential", (note + "; " if note else "") + "MCP path not in the command - /mcp assumed"
+            conf = "potential"
+            notes_p.append("MCP path not in the command - /mcp assumed")
+        if p.get("strength") == "folder":
+            conf = "potential"
+            notes_p.append("'mcp' only in a folder name or a flag value of the command - may not be an MCP server")
         out[port] = dict(port=port, path=p["path"], transport=p["transport"], server=p["server"],
-                         source=f"process QID {p['qid']}", confidence=conf, last_found=p["last"],
-                         evidence=p["cmd"], note=note)
+                         auth_hint=p.get("auth", ""), source=f"process QID {p['qid']}", confidence=conf,
+                         last_found=p["last"], evidence=p["cmd"], note="; ".join(notes_p),
+                         folder_only=p.get("strength") == "folder")
     return out, notes
 
 

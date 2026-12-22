@@ -597,10 +597,18 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
             d48.setdefault((r["host_id"], str(r["port"])), []).append(r)
 
     empty = dict(processes={}, containers=[], listening=set(), net_open=set(), reached=set(), last={},
-                 has_listen_data=False, scanner_scan={}, route=[])
+                 has_listen_data=False, scanner_scan={}, route=[], portless=[], listen_owner={})
     pre = {hid: mev.host_candidates(ev.get(hid, empty))[0] for hid in set(ev) | {k[0] for k in d48}}
     mcp_hosts = {h for h, c in pre.items() if c} | {k[0] for k in d48}
-    csam = csam_lookup([hosts.get(h, {}).get("asset_id") for h in mcp_hosts]) if csam_lookup else {}
+    # scanner-only host records (IP-tracked, network scan only) that are the public address of an agent host
+    agent_hosts = {h for h in set(ev) | mcp_hosts if ev.get(h, empty)["processes"] or ev.get(h, empty)["has_listen_data"]
+                   or ev.get(h, empty)["containers"]}
+    lookup_ids = {hosts.get(h, {}).get("asset_id") for h in mcp_hosts | agent_hosts}
+    csam = csam_lookup(sorted(x for x in lookup_ids if x)) if csam_lookup else {}
+    merged = merge_scanner_records(hosts, csam, ev, d48, agent_hosts, empty)
+    mcp_hosts = {merged.get(h, h) for h in mcp_hosts}
+    for hid, e in ev.items():                       # 82023: the scanner reached these ports on this address
+        e["reached"] |= {(a.lower(), p) for p in e["net_open"] for a in e.get("scan_addrs", ())}
 
     # MCP path per (image, container port), learned from QID 48288 handshakes on ANY host running that image
     image_path = {}
@@ -650,10 +658,14 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
                     c["note"] = re.sub(r";?\s*MCP path not in the command - /mcp assumed", "", c["note"]).strip("; ")
                     c["note"] = (c["note"] + "; " if c["note"] else "") + \
                         f"MCP answered at / in QID 48288 handshake ({(best.get('last_found') or '')[:10]})"
+                if best.get("server"):
+                    c["server"] = best["server"]          # the server's own name (serverInfo)
                 if fresh:
                     c.update(confidence="confirmed", source=c["source"] + " + QID 48288")
                     c["last_found"] = max(c["last_found"] or "", best.get("last_found") or "")
                 c["probe_host"] = rhost
+            elif c and best["verdict"] == "auth_required":
+                c["auth_hint"] = c.get("auth_hint") or "QID 48288 auth challenge"
             elif not c and best["verdict"] in verdicts | STRONG_48288 and fresh:
                 hc[port] = dict(port=port, path=rpath if rpath and (rpath != "/" or best["verdict"] in STRONG_48288) else "/mcp",
                                 transport=best.get("transport") or "", server=best.get("server") or "",
@@ -704,13 +716,15 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
     if scanner_lookup and cands:
         want = {}
         for c in cands:
+            if c["exposure"] != "internal" and a.scanner != "INTERNAL":
+                continue                              # external scans need no appliance: skip the slow scan fetches
             e = ev.get(c["host_id"], empty)
             want[c["host_id"]] = dict(start=e["scanner_scan"].get("start", ""),
                                       addrs=[x for x in (c.get("ip"), c.get("public_ip"), c.get("dns"),
                                                          c.get("public_dns")) if x])
         if any(w["start"] for w in want.values()):
             apps = appliance_list() if appliance_list else []
-        sh = scanner_lookup(want, apps or [])
+        sh = scanner_lookup(want, apps or []) if want else {}
     for c in cands:
         e = ev.get(c["host_id"], empty)
         c.update({k: "" for k in ("scanner_used", "scanner_used_type", "scanner_used_id", "scanner_used_online",
@@ -760,6 +774,48 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
         for n in hn:
             log(f"      note {hosts.get(hid, {}).get('dns') or hid}: {n}")
     return cands, det_rows
+
+
+def merge_scanner_records(hosts, csam, ev, d48, agent_hosts, empty):
+    """An agent host and the network scanner often keep two VM host records for one machine: the agent record (private
+    IP, processes, listeners) and an IP-tracked record of its public address (82023 open ports, web replies, QID 48288
+    network results). Fold each scanner-only record into the agent record with the same public IP / DNS, so the
+    evidence of both is judged together and each MCP server is listed once. -> {scanner host id: agent host id}"""
+    pub = {}
+    for h in agent_hosts:
+        d, cs = hosts.get(h, {}), csam.get(hosts.get(h, {}).get("asset_id"), {})
+        for x in (d.get("public_ip"), d.get("public_dns"), cs.get("public_ip"), cs.get("public_dns")):
+            if x:
+                pub.setdefault(x.lower(), set()).add(h)
+    out = {}
+    for h, d in hosts.items():
+        if h in agent_hosts:
+            continue
+        owners = set().union(*(pub.get((x or "").lower(), set()) for x in (d.get("ip"), d.get("dns"))))
+        if len(owners) != 1:
+            continue                                  # unknown or ambiguous (shared NAT address): keep it separate
+        a = owners.pop()
+        out[h] = a
+        es, ea = ev.get(h, empty), ev.setdefault(a, dict(empty, listening=set(), net_open=set(), reached=set(),
+                                                         last={}, portless=[], listen_owner={}))
+        ea.setdefault("scan_addrs", set()).update(x for x in (d.get("ip"), d.get("dns")) if x)
+        ea["net_open"] = set(ea["net_open"]) | es["net_open"]
+        ea["reached"] = set(ea["reached"]) | es["reached"]
+        if es["scanner_scan"].get("start", "") > ea["scanner_scan"].get("start", ""):
+            ea["scanner_scan"], ea["route"] = es["scanner_scan"], es["route"]
+        for q, t in es["last"].items():
+            ea["last"][q] = max(ea["last"].get(q, ""), t)
+        for (dh, port) in [k for k in d48 if k[0] == h]:
+            rows = d48.pop((dh, port))
+            d48.setdefault((a, port), []).extend(dict(r, host_id=a) for r in rows)
+        hosts.setdefault(a, {}).setdefault("merged_from", []).append(h)
+    for h, d in hosts.items():                        # a record's own address, for its own 82023 ports
+        e = ev.get(h)
+        if e is not None:
+            e.setdefault("scan_addrs", set()).update(x for x in (d.get("ip"), d.get("dns")) if x)
+    if out:
+        log(f"      {len(out)} scanner-only host record(s) merged into the agent host with the same public address")
+    return out
 
 
 def existing_lookup(have, c):
@@ -865,6 +921,8 @@ def auth_note(p, auth_type=None):
         return f"{auth_type} set on the asset at create"
     if p.get("auth") and not str(p["auth"]).startswith(("none", "AUTH REQUIRED")):
         return p["auth"]                          # value edited in the plan CSV is kept
+    if p.get("auth_hint"):
+        return f"AUTH REQUIRED ({p['auth_hint']}, from the command line or QID 48288) - " + AUTH_NOTE
     hint = " ".join(str(p.get(k) or "") for k in ("note", "evidence", "verdict"))
     if re.search(r"auth_required|OAuth challenge|HTTP 40[13]", hint, re.I):
         return "AUTH REQUIRED (401/OAuth seen) - " + AUTH_NOTE

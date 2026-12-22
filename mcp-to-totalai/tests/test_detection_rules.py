@@ -657,5 +657,147 @@ class GatewayTokenRenewal(unittest.TestCase):
             prep.urllib.request.urlopen, prep.time.sleep = old_u, old_s
 
 
+
+# ---------------------------------------------------------------- process identity, ports, paths, names, auth
+HDR = "User\tPID\tCPU\tMEM\tVSZ\tRSS\tTTY\tSTAT\tETIME\tSTART\tTIME\tCOMMAND\tRealPath\tPackageName\tVersion\tArguments\t"
+
+
+def ps(exe, args):
+    return f"root\t7\t0\t0\t1\t1\t?\tSsl\t1\tWed\t0:01\t{exe}\t{exe}\t \t \t{args}\t"
+
+
+class FolderOnlyName(unittest.TestCase):
+    def test_install_folder_is_not_an_mcp_name(self):            # non-MCP programs under an mcp-named folder
+        for cmd in ("/opt/mcp-tools/venvs/litellm/bin/python /opt/mcp-tools/venvs/litellm/bin/litellm --port 4000",
+                    "/opt/mcp-tools/venvs/x/bin/python -m pylsp --tcp --host 0.0.0.0 --port 2087",
+                    '"C:\\Program Files\\aria2\\aria2c.exe" --enable-rpc --dir=C:\\ProgramData\\mcp-tools\\aria2'):
+            self.assertEqual(mev.mcp_strength(cmd), "folder", cmd)
+
+    def test_flag_value_is_not_an_mcp_name(self):                # '--auth realm-mcp' names a realm, not the program
+        self.assertEqual(mev.mcp_strength("/opt/x/python /opt/x/api.py --port 9000 --auth realm-mcp"), "folder")
+
+    def test_program_script_package_image_child_are_names(self):
+        for cmd in ("/usr/local/bin/mcpgo-server -transport streamable -addr 0.0.0.0:9000",
+                    "/usr/bin/python3 /usr/local/bin/mcp-proxy --host 0.0.0.0 --port 9001 -- docker run -i --rm mcp/time",
+                    "node /srv/app/node_modules/supergateway/dist/index.js --stdio 'python s.py' --port 9002",
+                    "/home/u/.local/share/pipx/venvs/mcp/bin/python /srv/s.py --port 9003",
+                    "/srv/venv/bin/python -m mcp_server_fetch --port 9004",
+                    "/srv/venv/bin/python /srv/server.py --port 9005 --name github-mcp"):
+            self.assertEqual(mev.mcp_strength(cmd), "name", cmd)
+
+    def test_transport_flag_is_its_own_class(self):
+        self.assertEqual(mev.mcp_strength("/usr/bin/php /opt/mcp-x/server.php --transport sse --port 9006"), "flag")
+
+    def test_spring_mcp_disabled_is_not_mcp(self):
+        self.assertEqual(mev.mcp_strength("java -jar /opt/a/spring-mcp-app.jar --spring.ai.mcp.server.enabled=false"), "")
+
+    def test_folder_only_stays_potential(self):
+        procs = mev.parse_processes("\n".join((HDR, ps(
+            "/opt/mcp-x/v/bin/python", "/opt/mcp-x/v/bin/python /opt/mcp-x/decoy.py --host 0.0.0.0 --port 9100 --path /api"))))
+        ev = dict(processes={k: dict(v, qid="45565", last="x") for k, v in procs.items()},
+                  containers=[], listening={"9100"}, net_open=set(), has_listen_data=True, last={})
+        c = mev.host_candidates(ev)[0]["9100"]
+        self.assertEqual(c["confidence"], "potential")
+        self.assertIn("folder", c["note"])
+
+
+class PortsPathsNames(unittest.TestCase):
+    def test_listen_address_forms(self):
+        self.assertEqual(mev.port_in("mcpgo -transport sse -addr 0.0.0.0:9310"), "9310")
+        self.assertEqual(mev.port_in("McpServer --urls http://0.0.0.0:5000"), "5000")
+        self.assertEqual(mev.port_in("java -jar mcp.jar --server.port=8085"), "8085")
+        self.assertEqual(mev.bind_of("mcp-x -addr 127.0.0.1:9000"), "127.0.0.1")
+
+    def test_loopback_listen_address_is_dropped(self):
+        out = mev.parse_processes("\n".join((HDR, ps("/usr/local/bin/mcp-go", "-transport sse -addr 127.0.0.1:9200"))))
+        self.assertNotIn("9200", out)
+
+    def test_path_from_argv_and_bridge_defaults(self):
+        self.assertEqual(mev.transport_of("python s.py --transport sse --path /api/mcp --port 1")[1:], ("/api/mcp", True))
+        self.assertEqual(mev.transport_of("supergateway --stdio x --port 1 --ssePath /events")[1:], ("/events", True))
+        self.assertEqual(mev.transport_of("supergateway --stdio x --outputTransport streamableHttp "
+                                          "--streamableHttpPath /gw/mcp --port 1")[1:], ("/gw/mcp", True))
+        self.assertEqual(mev.transport_of("/usr/local/bin/mcp-proxy --host 0.0.0.0 --port 9301 --stateless -- "
+                                          "docker run -i mcp/x")[1:], ("/mcp", True))
+        self.assertEqual(mev.transport_of("python s.py --port 1")[1:], ("/mcp", False))
+
+    def test_names(self):
+        self.assertEqual(mev.mcp_name("mcp-proxy --port 1 -- docker run -i --rm --memory 384m -e A=b mcp/s3-tables:1"),
+                         "s3-tables")
+        self.assertEqual(mev.mcp_name("npm exec supergateway@4.5.0 --stdio /usr/local/bin/uvx mcp-server-time@1 "
+                                      "--port 1"), "mcp-server-time")
+        self.assertEqual(mev.mcp_name("python s.py --port 1 --name py-default"), "py-default")
+        self.assertEqual(mev.mcp_name("supergateway --stdio /opt/a/b/rmcp-x --transport stdio --port 1"), "rmcp-x")
+
+    def test_auth_kind_from_argv_value_never_kept(self):
+        self.assertEqual(mev.auth_of("python s.py --port 1 --auth bearer --token-file /run/s/t"), "bearer")
+        self.assertEqual(mev.auth_of("supergateway --stdio x --port 1 --apiKey SECRETVALUE123"), "api-key")
+        self.assertEqual(mev.auth_of("python s.py --port 1 --no-auth"), "")
+        self.assertNotIn("SECRETVALUE123", mev.redact("supergateway --stdio x --port 1 --apiKey SECRETVALUE123"))
+
+
+class ListenersAndContainers(unittest.TestCase):
+    def test_windows_netstat_owner(self):
+        t = ("Proto  Local Address          Foreign Address        State\n"
+             "TCP    0.0.0.0:9312          0.0.0.0:0              LISTENING\n[McpServer.exe]\n"
+             "TCP    127.0.0.1:9313        0.0.0.0:0              LISTENING\n[mcp-local.exe]\n"
+             "TCP    0.0.0.0:445            0.0.0.0:0              LISTENING\nCan not obtain ownership information\n")
+        self.assertEqual(mev.parse_listen_owners(t), {"9312": "mcpserver.exe"})
+
+    def test_owner_listener_becomes_candidate(self):
+        ev = dict(processes={}, containers=[], listening={"9312"}, net_open=set(), has_listen_data=True,
+                  last={"45472": "2026-12-22T00:00:00Z"}, listen_owner={"9312": "mcpserver.exe"},
+                  portless=[dict(cmd='"C:\\a\\McpServer.exe" --stateless', exe="mcpserver.exe", qid="45517",
+                                 last="2026-12-22T00:00:00Z")])
+        c = mev.host_candidates(ev)[0]
+        self.assertIn("9312", c)
+        self.assertIn("netstat", c["9312"]["note"])
+
+    def test_loopback_only_listener_dropped(self):
+        loop = set()
+        lst = mev.parse_listening("tcp LISTEN 0 4096 127.0.0.1:19331 0.0.0.0:*\ntcp LISTEN 0 511 0.0.0.0:9331 0.0.0.0:*\n",
+                                  loop)
+        procs = mev.parse_processes("\n".join((HDR, ps("/usr/bin/java", "-jar /a/spring-mcp.jar --server.port=19331 "
+                                                                         "--spring.ai.mcp.server.protocol=SYNC"))))
+        ev = dict(processes={k: dict(v, qid="45565", last="x") for k, v in procs.items()}, containers=[],
+                  listening=lst, loopback=loop, net_open=set(), has_listen_data=True, last={})
+        self.assertNotIn("19331", mev.host_candidates(ev)[0])
+
+    def test_name_match_with_a_container_does_not_hide_a_host_process(self):
+        procs = mev.parse_processes("\n".join((HDR, ps("node", "npm exec supergateway@4.5.0 --stdio "
+                                                                 "/usr/local/bin/uvx mcp-server-time@1 --port 9311"))))
+        ev = dict(processes={k: dict(v, qid="45565", last="x") for k, v in procs.items()},
+                  containers=[dict(name="t", image="mcp/time", command="mcp-server-time", status="Up 1 h", pub=[],
+                                   unpub=[], qid="370440", last="x")],
+                  listening={"9311"}, net_open=set(), has_listen_data=True, last={})
+        self.assertEqual(mev.host_candidates(ev)[0]["9311"]["path"], "/sse")
+
+
+class MergeScannerRecord(unittest.TestCase):
+    def test_scanner_record_folds_into_agent_host(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tool"))
+        import mcp_detect_to_scan as m
+        empty = dict(processes={}, containers=[], listening=set(), net_open=set(), reached=set(), last={},
+                     has_listen_data=False, scanner_scan={}, route=[], portless=[], listen_owner={})
+        hosts = {"1": dict(ip="10.0.0.5", public_ip="198.51.100.7", asset_id="a1"),
+                 "2": dict(ip="198.51.100.7", dns="ec2-198-51-100-7.example")}
+        ev = {"1": dict(empty, processes={"9000": {}}, has_listen_data=True),
+              "2": dict(empty, net_open={"9000"}, scanner_scan=dict(start="2026-12-22T00:00:00Z"))}
+        d48 = {("2", "9000"): [dict(host_id="2", verdict="definitive")]}
+        out = m.merge_scanner_records(hosts, {}, ev, d48, {"1"}, empty)
+        self.assertEqual(out, {"2": "1"})
+        self.assertIn(("1", "9000"), d48)
+        self.assertIn("9000", ev["1"]["net_open"])
+        self.assertIn("198.51.100.7", ev["1"]["scan_addrs"])
+
+    def test_shared_address_is_not_merged(self):
+        import mcp_detect_to_scan as m
+        empty = dict(processes={}, containers=[], listening=set(), net_open=set(), reached=set(), last={},
+                     has_listen_data=False, scanner_scan={}, route=[], portless=[], listen_owner={})
+        hosts = {"1": dict(public_ip="198.51.100.7"), "3": dict(public_ip="198.51.100.7"), "2": dict(ip="198.51.100.7")}
+        ev = {"1": dict(empty), "3": dict(empty), "2": dict(empty)}
+        self.assertEqual(m.merge_scanner_records(hosts, {}, ev, {}, {"1", "3"}, empty), {})
+
+
 if __name__ == "__main__":
     unittest.main()
