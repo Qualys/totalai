@@ -14,8 +14,9 @@ your hosts, in VMDR or in CSAM.
 
 ## Requirements
 
-Linux or macOS with Python 3.9 or later, HTTPS access to your Qualys platform, and a Qualys user with API access to
-VMDR, CSAM and TotalAI. Full details (network and proxy, permissions per module, scanners) are in
+Linux, macOS or Windows with Python 3 (3.9 or later), HTTPS access to your Qualys platform, and a Qualys user with API
+access to VMDR, CSAM and TotalAI. On Linux and macOS run `./run.sh`; on Windows run `.\run.ps1` (see
+[Windows quick start](#windows-quick-start)). Both run the same Python code with the same commands and options. Full details (network and proxy, permissions per module, scanners) are in
 **[REQUIREMENTS.md](REQUIREMENTS.md)**.
 
 ---
@@ -27,7 +28,8 @@ mcp-to-totalai/
 ├── README.md          this file
 ├── REQUIREMENTS.md    what you need before you start
 ├── .env.example       credentials template: copy to .env
-├── run.sh             the script to run
+├── run.sh             the script to run (Linux, macOS)
+├── run.ps1            the same for Windows (PowerShell)
 ├── CHANGELOG.md       versions and what changed
 ├── VERSION
 ├── tool/              the Python code (standard library only, nothing to install)
@@ -38,13 +40,40 @@ Results go to `out/` in the folder you run from.
 
 ---
 
+## Windows quick start
+
+Needs Python 3.9 or later from https://www.python.org/downloads/ (tick **Add python.exe to PATH**) and Windows
+PowerShell 5.1 (built into Windows 10 and 11) or PowerShell 7. Nothing else is installed.
+
+```powershell
+cd C:\path\to\mcp-to-totalai
+Copy-Item .env.example .env
+notepad .env                      # fill in QUALYS_USER, QUALYS_PASS, QUALYS_POD
+.\run.ps1 check
+.\run.ps1 plan
+.\run.ps1 apply
+.\run.ps1 status
+```
+
+- `run.ps1` takes the same commands, options and environment variables as `run.sh`, and returns the same exit
+  codes. Every `./run.sh ...` example in this README works as `.\run.ps1 ...`.
+- It finds Python as `py -3` (the Python launcher), then `python`, then `python3`. To use another one, set
+  `$env:PYTHON = 'C:\Path\To\python.exe'`.
+- If PowerShell blocks the script ("running scripts is disabled"), run it as
+  `powershell -ExecutionPolicy Bypass -File .\run.ps1 check`, or unblock it once with `Unblock-File .\run.ps1`.
+- Keep `.env` private: `run.ps1` warns when other users can read it and prints the `icacls` command that fixes it.
+- Environment variables instead of `.env`: `$env:QUALYS_USER = 'your_api_user'; $env:QUALYS_PASS = 'your_password'`.
+- Close the CSV in Excel before `apply` or `status`: Windows does not let a program replace a file that is open.
+
+---
+
 ## Steps
 
 ### 1. Set up credentials (once)
 
 ```bash
 cp .env.example .env
-chmod 600 .env          # Linux / macOS
+chmod 600 .env          # Linux / macOS  (Windows: Copy-Item .env.example .env)
 ```
 
 Edit `.env`:
@@ -66,7 +95,7 @@ Comments after a value (`  # ...`) are ignored; quote a value that itself contai
 | `QUALYS_POD` | `QUALYS_PLATFORM` | Platform: us01 us02 us03 us04 eu01 eu02 in01 ca01 ... |
 | `QUALYS_API_URL` | `QUALYS_API_BASE` | VM API URL, for a private platform (with `QUALYS_GATEWAY_URL`) |
 | `QUALYS_GATEWAY_URL` | `QUALYS_GATEWAY` | Gateway URL, for a private platform (with `QUALYS_API_URL`) |
-| `ENV_FILE` | | Another credentials file for `run.sh` |
+| `ENV_FILE` | | Another credentials file for `run.sh` / `run.ps1` |
 | `QUALYS_API_TIMEOUT` | | Seconds one VMDR API request may take (default 900) |
 | `MCP_BEARER_TOKEN`, `MCP_API_KEY`, `MCP_USERNAME`, `MCP_PASSWORD` | | Auth for the MCP servers, used only by `apply --auth-type` |
 
@@ -117,6 +146,7 @@ This writes `out/mcp-<date-time>.csv`, one row per MCP server, and prints a summ
 | `--vm-api` | `auto` (default), `new` or `classic`: which VMDR host detection API to read. See [VMDR detection API](#vmdr-detection-api) |
 | `--scan-years N` | New API only: read hosts last scanned in the past N years (default 1, up to 5) |
 | `--days N` | Only detections found in the last N days, filtered by Qualys (default 30; `0` = all) |
+| `--fresh` | Start over instead of resuming an interrupted plan. See [Checkpoint and resume](#checkpoint-and-resume) |
 
 What `plan` does:
 
@@ -226,7 +256,9 @@ with that row's scanner. It then writes the results into the same CSV:
 
 Running `apply` again is safe. Rows already done are set to `skip` and keep their IDs. `FAILED` rows keep their
 action and error, so the next `apply` retries them (a row whose asset was created but whose scan failed becomes
-`rescan`). If `apply` is interrupted, the CSV still records what was created.
+`rescan`). If `apply` is interrupted, the CSV still records what was created. Each asset created and scan launched is also
+recorded in a checkpoint as soon as TotalAI answers, so even an `apply` that is killed before it can write the CSV
+never creates the same asset twice: see [Checkpoint and resume](#checkpoint-and-resume).
 
 Before any write to TotalAI, `apply` re-checks every row:
 - an unknown appliance or tag, or a missing scanner → `skip`, with the reason in `warning`;
@@ -258,6 +290,44 @@ TotalAI.
 | `mcp-<date-time>_run.log` | Every run appended: steps, warnings, errors (`grep ' ERROR '`) and every API call. Credentials are never logged |
 
 Each `plan` writes a new CSV, so earlier runs are kept.
+
+While a run is in progress, `out/` may also hold a checkpoint (see below). These files start with a dot or end in
+`.checkpoint.json` and are deleted when the run completes:
+
+| File | |
+|---|---|
+| `.mcp-to-totalai-plan.checkpoint.json` and `.mcp-to-totalai-plan.checkpoint.d/` | An interrupted `plan`: its options, start time and the Qualys API answers read so far |
+| `mcp-<date-time>.apply.checkpoint.json` | An `apply` that was killed before it could write the CSV: the assets it created and the scans it launched |
+
+---
+
+## Checkpoint and resume
+
+A `plan` on a large subscription can run for hours. If it stops part way (Ctrl+C, a closed terminal, a lost
+connection, a reboot), run the same command again: it carries on where it stopped.
+
+- **How.** `plan` saves every Qualys API answer it reads (detection pages, CSAM pages, scanner history, appliance
+  and TotalAI lists) in `out/` as it arrives. The next `plan` with the same options reads those answers from
+  `out/` instead of asking Qualys again, and asks Qualys only from the first page it had not read yet. The log says
+  `resuming from checkpoint written <time>, <n> pages done`. The result is the same as one uninterrupted run: the
+  first run's start time is kept, so `--days` and the scan-date windows cover the same dates.
+- **Same options only.** A checkpoint is used only by the same tool version, the same command and platform, the same
+  Qualys user and the same options that change what is read (`--ids`, `--ips`, `--tags`, `--days`, `--vm-api`,
+  `--scan-years`, `--min-confidence`, scanner options, ...), and only if it is less than 7 days old. Otherwise the
+  log says why it was ignored, and `plan` starts over.
+- **`--fresh`** deletes the checkpoint and starts over, for example to read the latest data after a long pause.
+- **On success** the checkpoint is deleted. A plan that ends with `the plan is INCOMPLETE` keeps it: the next run
+  reuses what was read and asks again only for the batches that failed.
+- **A damaged checkpoint** (for example a disk that filled up) is reported with a warning and `plan` starts over.
+- **`apply`** records every asset it creates and every scan it launches, as soon as TotalAI answers. An `apply`
+  that is stopped normally (Ctrl+C or an error) writes the CSV and deletes this record. If it is killed before it
+  can write the CSV, the next `apply` on that CSV first writes those results into it and does not repeat them. A row
+  whose asset was created but whose scan did not start becomes `rescan`. Rows not yet done are applied as usual,
+  and an asset that already exists in TotalAI is never created again. `apply --fresh` ignores the record.
+- **`check` and `status`** always ask Qualys directly: they are quick, and they must show the current state.
+- **No secrets.** Checkpoints never hold credentials, login tokens or request headers, and never the gateway login
+  or its answer. The Qualys user name is kept only as a one-way hash. The saved answers hold the same kind of host
+  data as the CSV: treat them like the rest of `out/`.
 
 ---
 
@@ -316,7 +386,8 @@ Each `plan` writes a new CSV, so earlier runs are kept.
   ends with a WARNING that lists the failed batches and exit code 1. Run it again, or narrow it with `--tags`.
 - **Scheduled runs.** `./run.sh plan && ./run.sh apply -y` creates and scans only MCP servers that are new since the
   last run.
-- **Without the wrappers:** `python3 tool/mcp_detect_to_scan.py <command> --env-file .env ...` works the same way.
+- **Without the wrappers:** `python3 tool/mcp_detect_to_scan.py <command> --env-file .env ...` (Windows:
+  `py -3 tool\mcp_detect_to_scan.py ...`) works the same way.
 - **More options:** `./run.sh plan --help-all` and `./run.sh apply --help-all`.
 
 ## VMDR detection API
@@ -370,14 +441,19 @@ Things to know about the new API:
 | `no answer in 900s` | Qualys took too long on one page. Set `QUALYS_API_TIMEOUT=1800`, or narrow the run with `--tags` / `--ids` |
 | `new host detection API not available here (...) - using the classic VM API` | Informational: `plan` carries on with the classic API. Use `--vm-api classic` to skip the try |
 | `new host detection API not usable on this platform / subscription` | Only with `--vm-api new`. Run without it (or with `--vm-api classic`) |
-| `the plan is INCOMPLETE - N evidence batch(es) could not be read` | Run `plan` again (a later run often succeeds), or split it with `--tags` |
+| `the plan is INCOMPLETE - N evidence batch(es) could not be read` | Run `plan` again (a later run often succeeds, and reads only the failed batches again), or split it with `--tags` |
+| `resuming from checkpoint written ...` | Informational: an interrupted `plan` is carried on. Add `--fresh` to start over |
+| `checkpoint ... ignored, starting fresh: ...` | Informational: the checkpoint was for other options, another version, or older than 7 days |
+| `cannot write ... - is it open in another program (Excel)?` | Close the CSV in Excel and run again (Windows locks open files) |
+| `running scripts is disabled on this system` (Windows) | `powershell -ExecutionPolicy Bypass -File .\run.ps1 check`, or `Unblock-File .\run.ps1` |
 
 For support, send the `_run.log` file (it starts with the tool version). It has no credentials, but it does contain host names and IP addresses.
 
 ## Security
 
 - No credentials are stored in this folder. The tool reads them from your `.env` file or from environment
-  variables, and never prints or logs them. Keep `.env` private (`chmod 600 .env`) and never share it.
+  variables, and never prints or logs them. Keep `.env` private (`chmod 600 .env`; on Windows `run.ps1` prints the
+  `icacls` command) and never share it. Checkpoints in `out/` hold no credentials or tokens.
 - Files in `out/` contain host names, IP addresses and MCP server details from your environment. Treat them as
   internal data.
 - Only `apply` writes anything, and only to TotalAI (MCP assets and scans). Nothing is changed on your hosts, in
@@ -385,7 +461,7 @@ For support, send the `_run.log` file (it starts with the tool version). It has 
 
 ## Version
 
-`./run.sh --version` prints the version, and every run log starts with it. What changed in each version is in
+`./run.sh --version` (or `.\run.ps1 --version`) prints the version, and every run log starts with it. What changed in each version is in
 [CHANGELOG.md](CHANGELOG.md). To upgrade, replace the whole folder but keep your `.env` and `out/`.
 
 ## Author

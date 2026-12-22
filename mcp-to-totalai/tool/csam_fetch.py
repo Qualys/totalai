@@ -213,15 +213,16 @@ def main():
     t0 = time.time()
     if a.cmd == "gpu":
         out = gpu_assets(gw, user, pw, a.query)
-        json.dump(dict(kind="gpu", query=a.query, fetched=time.strftime("%Y-%m-%d %H:%M"), assets=out),
-                  open(a.out, "w"), indent=1)
+        with open(a.out, "w", encoding="utf-8") as f:
+            json.dump(dict(kind="gpu", query=a.query, fetched=time.strftime("%Y-%m-%d %H:%M"), assets=out), f, indent=1)
         log(f"{len(out)} GPU assets, {sum(len(x['gpus']) for x in out)} GPUs -> {a.out}")
         return
     tok = token(gw, user, pw)
     if a.cmd == "components":
         ids = [x.strip() for x in (a.asset_ids or "").split(",") if x.strip()]
         if a.from_json:
-            ids += [x["assetId"] for x in json.load(open(a.from_json))["assets"]]
+            with open(a.from_json, encoding="utf-8") as f:
+                ids += [x["assetId"] for x in json.load(f)["assets"]]
         ids = sorted(set(ids), key=int)
         out = []
         for k in range(0, len(ids), a.chunk):
@@ -234,7 +235,8 @@ def main():
                                 components=[dict(name=c.get("Name"), version=c.get("Version"), tech=c.get("Technology"),
                                                  path=c.get("TargetPath"), qid=c.get("SourceQid"), updated=c.get("UpdatedDate"))
                                             for c in comps]))
-        json.dump(dict(kind="components", fetched=time.strftime("%Y-%m-%d %H:%M"), assets=out), open(a.out, "w"))
+        with open(a.out, "w", encoding="utf-8") as f:
+            json.dump(dict(kind="components", fetched=time.strftime("%Y-%m-%d %H:%M"), assets=out), f)
         log(f"{len(out)} assets, {sum(x['count'] for x in out):,} components "
             f"({sum(1 for x in out if x['capped'])} assets at the 2000 cap) -> {a.out}")
         return
@@ -259,7 +261,8 @@ def main():
         res = dict(kind="ai", category=a.category, assets=out)
         log(f"{len(out)} assets with '{a.category}' software, {sum(len(x['software']) for x in out):,} AI software rows")
     res["fetched"] = time.strftime("%Y-%m-%d %H:%M")
-    json.dump(res, open(a.out, "w"), indent=1)
+    with open(a.out, "w", encoding="utf-8") as f:
+        json.dump(res, f, indent=1)
     log(f"-> {a.out} ({time.time() - t0:.0f}s)")
 
 if __name__ == "__main__":

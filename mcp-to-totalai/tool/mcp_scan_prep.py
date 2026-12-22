@@ -85,6 +85,7 @@ UA = "mcp_scan_prep/2.0"
 # network hiccups worth a retry (HTTPError is handled separately, before these)
 RETRYABLE = (urllib.error.URLError, TimeoutError, socket.timeout, http.client.IncompleteRead, ConnectionResetError)
 log = lambda *a: print(*a, file=sys.stderr, flush=True)
+clock = time.time                                 # the run's clock (mcp_detect_to_scan pins it for a resumed plan)
 
 # ================================================================ HTTP
 # Seconds one VM API request may take. A detection call over a whole large subscription can be slow (Qualys reads every
@@ -189,7 +190,8 @@ def vm_detections(api, auth, params, what, save_dir=None, fatal=True):
             os.makedirs(save_dir, exist_ok=True)
             slug = re.sub(r"\W+", "_", what)
             fn = os.path.join(save_dir, f"{slug}_{len(pages)}.xml")
-            open(fn, "wb").write(body)
+            with open(fn, "wb") as f:
+                f.write(body)
         w = root.find(".//WARNING/URL")
         nxt = w.text if w is not None and w.text else None
     return pages
@@ -333,7 +335,7 @@ def hld_windows(days, now=None):
     """Contiguous scan-date windows (after, before) as UTC timestamps, newest first, each 364 days, covering the last
     `days` days (at least one window). The first ends a minute ago: the API refuses a 'before' in the future.
     Neighbouring windows share their boundary second; hld_detections drops a host it has already returned."""
-    now = (time.time() if now is None else now) - 60
+    now = (clock() if now is None else now) - 60
     span = (HLD_WINDOW_DAYS - 1) * 86400
     n = max(1, -(-int(days or 0) // (HLD_WINDOW_DAYS - 1)))
     ts = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
@@ -393,7 +395,8 @@ def hld_detections(gateway, token, body, what, save_dir=None, years=1, max_pages
             if save_dir:
                 os.makedirs(save_dir, exist_ok=True)
                 slug = re.sub(r"\W+", "_", what)
-                open(os.path.join(save_dir, f"{slug}_w{wi + 1}_{n}.xml"), "wb").write(body_xml)
+                with open(os.path.join(save_dir, f"{slug}_w{wi + 1}_{n}.xml"), "wb") as f:
+                    f.write(body_xml)
             nxt = d.get("nextPageRef")
             if not nxt or (max_pages and n >= max_pages):
                 break
@@ -794,7 +797,7 @@ def write(rows, out, tai_only=None, summary=None):
                     if s.title != "Summary": s.auto_filter.ref = s.dimensions
             wb.save(out)
             return out
-    with open(out, "w", newline="") as f:
+    with open(out, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
         w.writeheader(); w.writerows(rows)
     return out
@@ -861,7 +864,10 @@ def main():
 
     t0 = time.time()
     if a.from_xml:
-        pages = [open(x, "rb").read() for x in a.from_xml]
+        pages = []
+        for x in a.from_xml:
+            with open(x, "rb") as f:
+                pages.append(f.read())
     else:
         auth = base64.b64encode(f"{user}:{pw}".encode()).decode()
         if a.ids:

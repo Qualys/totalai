@@ -27,7 +27,7 @@ Exposure:
   external-unverified  public address, but no scan has reached this port on it (may be firewalled)
   internal             private address only
 """
-import csv, html, ipaddress, json, logging, re, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+import csv, html, ipaddress, json, logging, re, time, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 
 PROCESS_QIDS = ("45517", "45551", "45565", "45594")
@@ -51,6 +51,7 @@ MAX_LINE = 16384                                     # a whole process line (wit
 RANK = {"confirmed": 3, "likely": 2, "potential": 1, "": 0}
 MAX_PAGES = 10000                                    # hard stop for scroll paging
 warn = lambda msg: logging.getLogger("mcp_detect_to_scan").warning(msg)
+clock = time.time                                    # the run's clock (mcp_detect_to_scan pins it for a resumed plan)
 
 # '_' and '-' are separators here ('ecs_mcp_server:app' must match), so no \b next to them
 _B, _E = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
@@ -1261,7 +1262,7 @@ def scanner_history(api, auth, opener, hosts, apps, before=timedelta(days=3), af
     iso = lambda d: d.strftime("%Y-%m-%dT%H:%M:%SZ")
     parse = lambda s: datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     by_name = {(a.get("name") or "").lower(): a for a in apps}
-    now = datetime.now(timezone.utc)
+    now = datetime.fromtimestamp(clock(), timezone.utc)
     out, want = {}, {}
     for hid, h in hosts.items():
         if not h.get("start"):

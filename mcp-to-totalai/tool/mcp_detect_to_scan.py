@@ -45,7 +45,7 @@ Usage (see --help):
   python3 mcp_detect_to_scan.py apply  --env-file .env out/us02.csv
   python3 mcp_detect_to_scan.py status --env-file .env out/us02.csv
 """
-import argparse, base64, csv, json, logging, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, base64, csv, io, json, logging, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 
@@ -53,8 +53,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mcp_scan_prep as prep                      # noqa: E402  VM detection paging + 48288 classify
 import mcp_evidence as mev                        # noqa: E402  processes/containers/ports/CSAM/appliances
 from server import totalai                        # noqa: E402  TotalAI asset create + scan launch
+import checkpoint                                 # noqa: E402  plan checkpoint/resume, apply journal
 
-__version__ = "1.5.1"                             # semver; every change gets a CHANGELOG.md entry
+__version__ = "1.6.0"                             # semver; every change gets a CHANGELOG.md entry
 
 # step 1 selects hosts with an MCP QID: MCP Server Detected, MCP SDK Detected, MCP Inspector Detected
 MCP_SELECT_QIDS = ("48288", "5004519", "48301")
@@ -68,6 +69,22 @@ LOG = logging.getLogger("mcp_detect_to_scan")
 log = lambda *a: LOG.info(" ".join(str(x) for x in a))
 err = lambda *a: LOG.error(" ".join(str(x) for x in a))
 prep.log = log                                    # VM API paging / retry messages go to the same log
+
+# The run's clock. plan pins it to the run's start time, and a resumed plan to the start time of the run it resumes, so
+# time-based filters (--days, scan-date windows, scan-list ranges) give the same requests and the same results.
+RUN_NOW = None
+
+
+def now_ts():
+    return RUN_NOW if RUN_NOW is not None else time.time()
+
+
+def utcnow():
+    return datetime.fromtimestamp(now_ts(), timezone.utc)
+
+
+prep.clock = now_ts
+mev.clock = now_ts
 
 
 _REAL_URLOPEN = urllib.request.urlopen
@@ -110,9 +127,13 @@ def setup_logging(prefix):
     fmt = logging.Formatter("%(asctime)s %(levelname)-5s %(message)s", "%Y-%m-%d %H:%M:%S")
     LOG.setLevel(logging.INFO)
     LOG.handlers.clear()
+    try:                                          # a Windows console code page cannot show every character
+        sys.stderr.reconfigure(errors="backslashreplace")
+    except (AttributeError, ValueError):
+        pass
     handlers = [logging.StreamHandler(sys.stderr)]
     if prefix:
-        handlers.append(logging.FileHandler(f"{prefix}_run.log", mode="a"))
+        handlers.append(logging.FileHandler(f"{prefix}_run.log", mode="a", encoding="utf-8"))
     for h, lvl in ((h, logging.INFO) for h in handlers):
         h.setFormatter(fmt)
         h.setLevel(lvl)
@@ -266,13 +287,17 @@ def save(path, rows, cols=None):
     if not rows:
         return
     keys = cols or list(dict.fromkeys(k for r in rows for k in r))
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with open(path, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
-        w.writeheader()
-        for r in rows:
-            w.writerow({k: ",".join(v) if isinstance(v, list) else
-                        (json.dumps(v) if isinstance(v, dict) else v) for k, v in r.items()})
+    buf = io.StringIO(newline="")
+    w = csv.DictWriter(buf, fieldnames=keys, extrasaction="ignore")
+    w.writeheader()
+    for r in rows:
+        w.writerow({k: ",".join(v) if isinstance(v, list) else
+                    (json.dumps(v) if isinstance(v, dict) else v) for k, v in r.items()})
+    try:                                          # temporary file + os.replace: a kill never leaves half a CSV
+        checkpoint.atomic_write(path, buf.getvalue().encode("utf-8"))
+    except PermissionError as e:
+        sys.exit(f"cannot write {path}: {e.strerror or e} - is it open in another program (Excel)? Close it and "
+                 "run again")
     log(f"-> {path}")
 
 
@@ -419,7 +444,7 @@ def found_since(a):
     """--days N (default 30) -> 'YYYY-MM-DDTHH:MM:SSZ' N days ago: Qualys returns only detections found since then
     (classic detection_processed_after / new detectionUpdatedDateTime.after). --days 0 -> None (no limit)."""
     days = getattr(a, "days", 0) or 0
-    return (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ") if days > 0 else None
+    return (utcnow() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ") if days > 0 else None
 
 
 def found_label(a):
@@ -512,7 +537,10 @@ def hints_hld(a, gw, tok, ids, body, years, pages):
 def fetch(a, api, auth, gw=None, tok=None):
     """-> (48288 pages, evidence pages)"""
     if a.from_xml:
-        pages = [open(x, "rb").read() for x in a.from_xml]
+        pages = []
+        for x in a.from_xml:
+            with open(x, "rb") as f:
+                pages.append(f.read())
         return pages, pages                       # parsers pick the QIDs they need
     ids = [i.strip() for i in a.ids.split(",") if i.strip()] if a.ids else None
     if ids and not all(i.isdigit() for i in ids):
@@ -1200,6 +1228,8 @@ def build_parser():
                     help=adv("auto (default): EXTERNAL for public hosts, INTERNAL for private ones"))
     sp.add_argument("--no-csam", action="store_true", help=adv("troubleshooting: skip the CSAM lookup"))
     sp.add_argument("--no-scanner-history", action="store_true", help=adv("troubleshooting: skip scanner history"))
+    sp.add_argument("--fresh", action="store_true",
+                    help="start over: ignore and delete the checkpoint of an interrupted plan (default: resume it)")
     sp.add_argument("--save-xml", metavar="DIR", help=adv("troubleshooting: keep raw XML + detections CSV"))
     sp.add_argument("--verdicts", default=None,
                     help=adv("troubleshooting: QID 48288 verdicts that add a server without process evidence "
@@ -1217,6 +1247,8 @@ def build_parser():
                     help="MCP auth for new assets, from MCP_BEARER_TOKEN / MCP_API_KEY / MCP_USERNAME + MCP_PASSWORD")
     sp.add_argument("--wait-timeout", type=int, default=3600, help=adv("seconds for --wait (default 3600)"))
     sp.add_argument("--no-scan", action="store_true", help=adv("create the assets but do not launch scans"))
+    sp.add_argument("--fresh", action="store_true",
+                    help=adv("ignore and delete the record of an apply that was killed before it wrote the CSV"))
 
     sp = sub.add_parser("status", formatter_class=fmt, help="refresh scan status in the CSV",
                         description="Refresh scan status, date and scanner for the scans launched by apply.")
@@ -1311,9 +1343,33 @@ def cmd_plan(a, stem):
     verdicts = {v.strip() for v in a.verdicts.split(",") if v.strip()} if a.verdicts else set(DEFAULT_VERDICTS)
     if verdicts - set(prep.ORDER):
         sys.exit(f"unknown verdict(s): {', '.join(sorted(verdicts - set(prep.ORDER)))}")
-    source = (pod, api, gw)
+    global RUN_NOW
+    cp = checkpoint.PlanCheckpoint(os.path.dirname(a.csv) or ".", __version__, plan_options(a, pod, api, gw, user),
+                                   log, err)
+    RUN_NOW = cp.start(getattr(a, "fresh", False))
+    cp.install()
+    try:
+        _plan(a, stem, user, pw, (pod, api, gw), verdicts, cp)
+    finally:
+        cp.uninstall()
+        RUN_NOW = None
+
+
+def plan_options(a, pod, api, gw, user):
+    """What a plan's API reads and result depend on: the checkpoint fingerprint. No credentials (the user name only as
+    a one-way hash, so another user's run does not resume it)."""
+    g = lambda k: getattr(a, k, None)
+    return dict(pod=pod, api=api, gateway=gw, user=checkpoint.user_tag(user), ids=g("ids"), ips=g("ips"),
+                tags=g("tags"), from_xml=g("from_xml"), vm_api=g("vm_api"), scan_years=g("scan_years"),
+                days=g("days"), min_confidence=g("min_confidence"), appliance=g("appliance"),
+                scanner_tag=g("scanner_tag"), scanner=g("scanner"), no_csam=bool(g("no_csam")),
+                no_scanner_history=bool(g("no_scanner_history")), verdicts=g("verdicts"))
+
+
+def _plan(a, stem, user, pw, source, verdicts, cp):
+    pod, api, gw = source
     basic = base64.b64encode(f"{user}:{pw}".encode()).decode()
-    cutoff = datetime.now(timezone.utc) - timedelta(days=a.days) if a.days else None
+    cutoff = utcnow() - timedelta(days=a.days) if a.days else None
     tok = mint_jwt(gw, user, pw)
     if a.appliance or a.scanner_tag:                  # check the flag before the (slow) VMDR fetch
         finalize_scanners(gw, tok, [dict(action="skip", scanner_type="INTERNAL", warning="")], None,
@@ -1370,6 +1426,7 @@ def cmd_plan(a, stem):
     if a.save_xml:
         save(os.path.join(a.save_xml, "detections_48288.csv"), det_rows)
     if not cands:
+        cp.complete()
         sys.exit("No MCP servers with recent evidence - nothing to plan")
     log(f"[5/6] check against TotalAI MCP assets on {gw}")
     if a.scanner_tag:
@@ -1393,7 +1450,9 @@ def cmd_plan(a, stem):
         for f in FAILED:
             err(f"  {f}")
         err("Re-run plan (a later run often succeeds), or split the run with --tags / --ids.")
+        cp.keep("the next plan with the same options reuses what was read and asks again only for the failed batches")
         sys.exit(1)
+    cp.complete()
 
 
 def cmd_apply(a, stem):
@@ -1411,6 +1470,16 @@ def cmd_apply(a, stem):
                 "password": os.environ.get("MCP_PASSWORD", "")}
     log(f"apply {a.csv} on {platform} ({gw})")
     tok = mint_jwt(gw, user, pw)
+    source = (platform, api, gw)
+    journal = checkpoint.ApplyJournal(stem + ".apply.checkpoint.json", __version__,
+                                      dict(csv=os.path.normcase(os.path.abspath(a.csv)), gateway=gw,
+                                           user=checkpoint.user_tag(user), no_scan=bool(a.no_scan),
+                                           auth_type=a.auth_type or ""), log, err)
+    done_before = journal.start(getattr(a, "fresh", False))
+    if done_before:                                  # killed before the CSV was written: record those changes first
+        rows = merge_journal(gw, tok, rows, done_before, source)
+        write_csv(a.csv, rows)
+        journal.clear()
     planned = plan_from_csv(gw, tok, rows)
     finalize_scanners(gw, tok, planned, None, f"{stem}_appliances.csv")
     for p in planned:
@@ -1427,7 +1496,7 @@ def cmd_apply(a, stem):
                      "others (or run apply once per server).")
         err(auth_warn)
     if not todo:
-        write_csv(a.csv, csv_rows(planned, source=(platform, api, gw)))
+        write_csv(a.csv, csv_rows(planned, source=source))
         log("Nothing to create or scan (no row with action create or rescan that can be launched).")
         return
     if not a.yes:
@@ -1454,16 +1523,19 @@ def cmd_apply(a, stem):
             msg = f"  {p['url']}{p['endpoints'][0] if p.get('endpoints') else ''} ({p['name']}): " \
                   f"asset={r.get('asset_id') or '-'} scan={r.get('scan_id') or '-'} {p['scanner_type']}"
             (err(f"{msg} FAILED: {r['error']}") if r.get("error") else log(f"{msg} OK"))
+            if r.get("asset_id") or r.get("scan_id"):  # a change in TotalAI: recorded before anything else
+                journal.record(dict(r, csv_row=p.get("csv_row"), url=p["url"], action=p["action"]))
             if p["action"] == "create" and r.get("asset_id"):
                 made[k] = r["asset_id"]
             ran.append(p)
             results.append(r)
     finally:                                         # always record what was written, even if interrupted
-        write_csv(a.csv, csv_rows(planned, ran, results, source=(platform, api, gw)))
+        write_csv(a.csv, csv_rows(planned, ran, results, source=source))
+        journal.clear()                              # the CSV has it all now
     if a.wait and any(r.get("scan_id") for r in results):
         log(f"waiting for scans (up to {a.wait_timeout}s)")
         wait_scans(gw, mint_jwt(gw, user, pw), results, a.wait_timeout)
-        write_csv(a.csv, csv_rows(planned, ran, results, source=(platform, api, gw)))
+        write_csv(a.csv, csv_rows(planned, ran, results, source=source))
     errs = [r for r in results if r.get("error")]
     if not a.auth_type:
         log("NOTE auth: scans were launched WITHOUT MCP auth - where a server needs auth, set it on the TotalAI "
@@ -1472,6 +1544,29 @@ def cmd_apply(a, stem):
         f"{sum(bool(r.get('scan_id')) for r in results)} scan(s), {len(errs)} error(s). "
         f"Check progress later: status {a.csv}")
     sys.exit(1 if errs else 0)
+
+
+def merge_journal(gw, tok, rows, done, source):
+    """CSV rows + changes an interrupted apply made but could not write to the CSV -> the rows as that apply would
+    have written them (done rows become skip and keep their IDs; a failed scan on a created asset becomes rescan)."""
+    planned = plan_from_csv(gw, tok, rows)
+    by = {(str(p.get("csv_row")), p["url"]): p for p in planned}
+    ran, results = [], []
+    for e in done:
+        p = by.get((str(e.get("csv_row")), e.get("url")))
+        if p is None or any(p is q for q in ran):
+            log(f"  checkpoint: row {e.get('csv_row')} ({e.get('url')}) is not in the CSV any more - not merged")
+            continue
+        p["action"] = e.get("action") or p["action"]
+        ran.append(p)
+        results.append({k: e.get(k) or None for k in ("asset_id", "scan_id", "scan_status", "scan_date", "error",
+                                                       "totalai_scanner")})
+        log(f"  row {e.get('csv_row')} {e.get('url')}: done by the interrupted apply (asset {e.get('asset_id') or '-'}, "
+            f"scan {e.get('scan_id') or '-'}) - not repeated")
+    out = csv_rows(planned, ran, results, source=source)
+    for r in out:
+        r["asset_id"] = r.get("qualys_asset_id", "")
+    return out
 
 
 def _probe(req, timeout=120):

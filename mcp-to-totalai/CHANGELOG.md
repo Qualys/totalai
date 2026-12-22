@@ -17,6 +17,33 @@ To upgrade, replace the whole folder but keep your `.env` and `out/`.
 
 ---
 
+## 1.6.0 (2026-12-22)
+
+Windows support, and a `plan` that carries on where it stopped. Existing CSVs, commands and options keep working, and
+`plan` gives the same rows as before.
+
+- **Windows launcher: `run.ps1`.** It sits next to `run.sh` and does the same: the same commands, options,
+  environment variables, `.env` file and exit codes, and results in `out/`. It works in Windows PowerShell 5.1 and
+  PowerShell 7, finds Python as `py -3`, `python` or `python3` (or `$env:PYTHON`), handles paths with spaces, keeps
+  an unquoted comma list such as `--ips 10.0.0.1,10.0.0.2` as one value, and warns when other users can read `.env`.
+  It never prints credentials. Both launchers run the same Python code.
+- **Checkpoint and resume for `plan`.** `plan` saves each Qualys API answer in `out/` as it arrives. If it is
+  stopped part way, the next `plan` with the same options resumes: it reads the saved answers instead of asking
+  Qualys again and logs `resuming from checkpoint written <time>, <n> pages done`. The first run's start time is
+  kept, so the result is the same as one uninterrupted run. A checkpoint from another version, other options,
+  another user, or older than 7 days is ignored with a log line; an unreadable one is reported and `plan` starts
+  over. The checkpoint is deleted when `plan` completes. A plan that ends INCOMPLETE keeps it, so the next run asks
+  again only for the batches that failed. New option `plan --fresh` starts over.
+- **`apply` records each change as it happens.** Every asset created and scan launched is written to a checkpoint
+  as soon as TotalAI answers. If `apply` is killed before it can write the CSV, the next `apply` puts those results
+  into the CSV first and does not repeat them. `apply --fresh` ignores the record.
+- **Checkpoints hold no credentials or tokens.** The gateway login and request headers are never saved, and the
+  user name is kept only as a one-way hash. Checkpoint files are ignored by git.
+- **Safer files on every platform.** The CSV and checkpoints are written to a temporary file and then moved into
+  place, so a kill never leaves half a file. Files are read and written as UTF-8 on every platform (the Windows
+  default code page could fail on some host names). A CSV that is open in Excel gives a clear message instead of an
+  error trace.
+
 ## 1.5.1 (2026-12-22)
 
 Cleanup. The tool is an interim bridge until the Qualys platform supports MCP servers natively, so it stays lean.
