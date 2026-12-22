@@ -86,7 +86,8 @@ Notes:
 
 - **QID 48288 "MCP Server Detected"**, from a VM network scan that reaches the MCP port, and / or
 - **Cloud Agent** (or authenticated scan) data: running processes, Docker containers and listening ports, which the
-  AI / MCP information-gathering QIDs report.
+  AI / MCP information-gathering QIDs report. Services, Docker images and installed software (QIDs 45460, 90065,
+  48207, 123782, 993308) are used as supporting evidence when present; they are not required.
 
 Hosts with neither are not found. Scan them with VMDR (or install the Cloud Agent) first.
 

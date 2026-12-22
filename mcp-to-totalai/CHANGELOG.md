@@ -17,6 +17,49 @@ To upgrade, replace the whole folder but keep your `.env` and `out/`.
 
 ---
 
+## 1.5.0 (2026-12-22)
+
+More MCP servers rated `likely`, one row per server, better names, paths, exposure and auth hints, all from data
+Qualys already collects. The CSV gains one column (`supporting`); existing CSVs and commands keep working.
+
+- **One row per server.** When the network scanner keeps a separate host record for a machine's public address, it
+  is joined to the agent's host record with the same public IP or DNS name (only when exactly one agent host has
+  that address). The scanner's open ports (QID 82023), web replies and QID 48288 results then count for the agent's
+  processes: the same server is no longer listed twice, and most `external-unverified` rows become `external`.
+- **Paths.** Read from the command line (`--path`, `--ssePath`, `--streamableHttpPath`, `--mount-path`, ...) and from
+  the fixed defaults of supergateway, mcp-proxy (server mode) and server-everything, so far fewer rows say
+  "/mcp assumed" and more servers are `likely`.
+- **Names.** From `--name`, the `docker run` image, the npx / uvx package, the program a bridge starts, `-m module`
+  or an MCP-named program file. On a confirmed row the server's own name from QID 48288 wins.
+- **Ports.** More listen-address forms: `-addr host:port`, `--listen`, `--bind`, `--urls http://host:port`,
+  `--server.port=`. A process bound to loopback, or whose port is seen listening on loopback only, is left out with
+  a note (it cannot be scanned).
+- **Fewer missed servers.** A process on the host is no longer hidden because an unrelated container shares its name
+  or a number in its command. On Windows, a listener whose owner program (`netstat -abn`) is MCP-named is a
+  candidate even without a port on its command line.
+- **QID 48288 process lines.** QID 48288 results from the Cloud Agent list the processes it flagged as MCP servers,
+  with their environment. These are now read like the process lists, which finds servers missing from a long
+  process list or whose port is set only in the environment. The environment part is cut off and never kept; only a
+  listen port may be read from it.
+- **MCP naming judged on what runs.** `mcp` only in a folder name or a flag value of a command is labelled and kept
+  at `potential`. `--spring.ai.mcp.server.enabled=false` is not an MCP server.
+- **Supporting evidence** (new `supporting` column): systemd units (QID 45460), Windows services (90065), Docker
+  images (48207, 123782) and installed software (993308), read in the same evidence call for the hosts already in
+  scope. They never change the confidence, and images and installed software never add a server. A server with no
+  name can take the name of a service that has its port in its name. A running MCP-named service whose name holds a
+  port the agent sees listening, with no other evidence for that port, is listed as `potential` (for example a
+  server whose port is a bare argument such as `server.mjs 8123`). Windows' own `McpManagementService`, `mcp` inside another word
+  and `MCP` only in a service description do not count.
+- **Auth column.** Says `AUTH REQUIRED (<kind>)` when the command line asks for auth (`--auth bearer`, `--apiKey`,
+  `--oauth...`, `--token-file`, ...) or QID 48288 saw an auth challenge. Only the kind is kept, never a value.
+- **Faster.** Scanner history (the VMDR scan list) is looked up only for MCP servers scanned with an internal
+  appliance; external servers need no appliance. This saves several large scan fetches and avoids HTTP 409
+  (API concurrency limit) retries.
+- README: a table of the QIDs used to select hosts and the QIDs read as evidence. The new evidence QIDs are read only
+  for the hosts already selected, never to select hosts.
+- Checked on a test subscription with known MCP servers: servers missing from the plan went from 86 to 47, servers
+  planned for a scan from 83 to 157, and duplicate rows from 27 to 0, with no false positive planned for a scan.
+
 ## 1.4.0 (2026-12-21)
 
 Uses the new VMDR host detection API when your subscription has it: several times faster. The CSV and the commands
