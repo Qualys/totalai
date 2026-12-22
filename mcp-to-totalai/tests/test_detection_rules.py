@@ -844,6 +844,11 @@ class AgentProcessLines(unittest.TestCase):
         for bad in ("s3cr3tvalue123", "API_TOKEN", "USER_AGENT", "node/v24", "linux x64", "HOME=", "abcdefSECRET99"):
             self.assertNotIn(bad, out)
 
+    def test_server_everything_global_command_has_a_known_path(self):
+        ev = mev.collect([host_xml(("48288", AGENT48))])["7"]
+        self.assertEqual((ev["processes"]["9402"]["path"], ev["processes"]["9402"]["path_known"]), ("/mcp", True))
+        self.assertEqual(mev.transport_of("node /usr/bin/mcp-server-everything sse")[:2], ("sse", "/sse"))
+
     def test_48288_with_a_port_is_a_network_result_not_a_process_list(self):
         ev = mev.collect([host_xml(("48288", "HTTP/1.1 200 OK\n\n" + psline("python mcp_srv.py --port 9405"),
                                     "9405"))])["7"]

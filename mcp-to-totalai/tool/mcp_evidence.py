@@ -367,7 +367,8 @@ def transport_of(cmd):
         return transport if transport != "unknown" else "streamable-http", explicit, True
     if re.search(r"(?<![\w-])mcp-proxy(?:\.exe)?['\"]?\s+(?:--?[\w-]+(?:[ =](?!-)\S+)?\s+)*?--port\b", cmd):
         return "streamable-http", "/mcp", True            # mcp-proxy server mode: /mcp (and /sse)
-    m = re.search(r"@modelcontextprotocol/server-everything\S*\s+(streamableHttp|sse)\b", cmd)
+    m = re.search(r"(?:@modelcontextprotocol/server-everything|(?<![\w.-])mcp-server-everything)\S*\s+"
+                  r"(streamableHttp|sse)\b", cmd)
     if m:
         return ("sse", "/sse", True) if m.group(1) == "sse" else ("streamable-http", "/mcp", True)
     if transport == "sse":
