@@ -117,13 +117,11 @@ This writes `out/mcp-<date-time>.csv`, one row per MCP server, and prints a summ
 | `--vm-api` | `auto` (default), `new` or `classic`: which VMDR host detection API to read. See [VMDR detection API](#vmdr-detection-api) |
 | `--scan-years N` | New API only: read hosts last scanned in the past N years (default 1, up to 5) |
 | `--days N` | Only detections found in the last N days, filtered by Qualys (default 30; `0` = all) |
-| `--wide-host-selection` | Also read hosts with any AI QID in `tool/ai_ig_qids.json`, not only hosts with an MCP QID. More hosts, slower; use it if an MCP host has none of 48288 / 5004519 / 48301 |
 
 What `plan` does:
 
 1. **Finds hosts.** These are hosts with an MCP QID: 48288 (MCP Server Detected), 5004519 (MCP SDK Detected) or
-   48301 (MCP Inspector Detected). `--wide-host-selection` also reads hosts with any AI QID (GPU, AI apps, AI
-   libraries) in `tool/ai_ig_qids.json`.
+   48301 (MCP Inspector Detected).
 2. **Collects evidence** for those hosts (see [QIDs plan reads](#qids-plan-reads)):
    - running processes, including the MCP processes the Cloud Agent lists in QID 48288, Docker containers (image and
      published ports), listening ports and open TCP services;
@@ -176,7 +174,7 @@ not read.
 
 | Use | QIDs |
 |---|---|
-| Select hosts (step 1, host IDs only) | 48288 MCP Server Detected, 5004519 MCP SDK Detected, 48301 MCP Inspector Detected. With `--wide-host-selection`: also the AI QIDs in `tool/ai_ig_qids.json` |
+| Select hosts (step 1, host IDs only) | 48288 MCP Server Detected, 5004519 MCP SDK Detected, 48301 MCP Inspector Detected |
 | MCP handshake, and MCP processes seen by the agent | 48288 (with a port: network handshake; without a port: the agent's process lines) |
 | Processes | 45517 (Windows), 45551, 45565 (Linux), 45594 (macOS) |
 | Docker containers | 45367 |

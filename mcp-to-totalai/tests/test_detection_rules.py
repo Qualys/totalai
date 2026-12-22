@@ -280,9 +280,11 @@ class FetchCalls(unittest.TestCase):
 
 
 class HostSelection(unittest.TestCase):
-    """Step 1 selects hosts by the MCP QIDs only; --wide-host-selection adds every AI QID in ai_ig_qids.json."""
+    """Step 1 selects hosts by the MCP QIDs only: 48288, 5004519, 48301."""
 
-    def _step1_qids(self, **kw):
+    MCP = {"48288", "5004519", "48301"}
+
+    def test_classic_api_selects_the_mcp_qids(self):
         import types
         import mcp_detect_to_scan as m2t
         calls = []
@@ -292,50 +294,37 @@ class HostSelection(unittest.TestCase):
         old = m2t.prep.vm_detections
         m2t.prep.vm_detections = fake
         try:
-            m2t.fetch(types.SimpleNamespace(**dict(dict(from_xml=None, ids=None, ips=None, tags=None, save_xml=None),
-                                                   **kw)), "https://qualysapi.example", "x")
+            m2t.fetch(types.SimpleNamespace(from_xml=None, ids=None, ips=None, tags=None, save_xml=None),
+                      "https://qualysapi.example", "x")
         finally:
             m2t.prep.vm_detections = old
         self.assertEqual(len(calls), 1)                              # no host found: step 2 is not called
-        return calls[0]["qids"].split(",")
+        self.assertEqual(set(calls[0]["qids"].split(",")), self.MCP)
+        self.assertEqual(set(m2t.select_qids()), self.MCP)
 
-    def test_default_is_the_mcp_qids(self):
-        import mcp_detect_to_scan as m2t
-        self.assertEqual(m2t.ai_qids(), ["48288", "48301", "5004519"])
-        self.assertEqual(self._step1_qids(), ["48288", "48301", "5004519"])
-        self.assertEqual(self._step1_qids(wide_host_selection=False), ["48288", "48301", "5004519"])
-
-    def test_wide_host_selection_adds_the_ai_list(self):
-        import json
-        import mcp_detect_to_scan as m2t
-        with open(m2t.AI_QIDS_FILES[0]) as f:
-            listed = set(json.load(f)["qids"])
-        wide = self._step1_qids(wide_host_selection=True)
-        self.assertEqual(set(wide), listed | set(m2t.MCP_SELECT_QIDS))
-        self.assertIn("45649", wide)                                 # GPU: only with the flag
-        self.assertNotIn("45649", m2t.ai_qids())
-
-    def test_wide_host_selection_on_the_new_api(self):
+    def test_new_api_selects_the_mcp_qids(self):
         import types
         import mcp_detect_to_scan as m2t
         bodies = []
         old = m2t.prep.hld_detections
         m2t.prep.hld_detections = lambda gw, tok, body, *a, **k: bodies.append(body) or [b"<R/>"]
         try:
-            for wide in (False, True):
-                m2t.fetch(types.SimpleNamespace(from_xml=None, ids=None, ips=None, tags=None, save_xml=None,
-                                                vm_api="new", scan_years=1, days=30, wide_host_selection=wide),
-                          "https://api.example", "x", "https://gw.example", "tok")
+            m2t.fetch(types.SimpleNamespace(from_xml=None, ids=None, ips=None, tags=None, save_xml=None,
+                                            vm_api="new", scan_years=1, days=30),
+                      "https://api.example", "x", "https://gw.example", "tok")
         finally:
             m2t.prep.hld_detections = old
-        self.assertEqual(sorted(bodies[0]["qidFilter"]["includeQids"]), [48288, 48301, 5004519])
-        self.assertGreater(len(bodies[1]["qidFilter"]["includeQids"]), 3)
+        self.assertEqual(len(bodies), 1)
+        self.assertEqual({str(q) for q in bodies[0]["qidFilter"]["includeQids"]}, self.MCP)
 
-    def test_plan_flag(self):
+    def test_wide_host_selection_flag_is_gone(self):
+        import contextlib, io
         import mcp_detect_to_scan as m2t
         ap = m2t.build_parser()
-        self.assertFalse(ap.parse_args(["plan"]).wide_host_selection)
-        self.assertTrue(ap.parse_args(["plan", "--wide-host-selection"]).wide_host_selection)
+        ap.parse_args(["plan"])
+        with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
+            ap.parse_args(["plan", "--wide-host-selection"])
+        self.assertEqual(cm.exception.code, 2)
 
     def test_evidence_qids_not_read(self):
         """QIDs that added nothing to any MCP row are not read (containers, listening, web replies, images,

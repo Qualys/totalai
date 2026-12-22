@@ -17,6 +17,15 @@ To upgrade, replace the whole folder but keep your `.env` and `out/`.
 
 ---
 
+## 1.5.1 (2026-12-22)
+
+Cleanup. The tool is an interim bridge until the Qualys platform supports MCP servers natively, so it stays lean.
+
+- **Removed `plan --wide-host-selection` and `tool/ai_ig_qids.json`.** Hosts are always selected by the MCP QIDs
+  48288 (MCP Server Detected), 5004519 (MCP SDK Detected) and 48301 (MCP Inspector Detected). These alone select
+  the same MCP hosts, so the wider AI QID list only added hosts without an MCP server. `plan` output is otherwise
+  unchanged. Passing `--wide-host-selection` now fails with a usage error; drop it from any saved commands.
+
 ## 1.5.0 (2026-12-22)
 
 More MCP servers rated `likely`, one row per server, better names, paths, exposure and auth hints, all from data

@@ -6,7 +6,7 @@ Flow:
   1. Detect     QID 48288 "MCP Server Detected" (network probe) with RESULTS and cloud metadata
                 (host_metadata=all: EC2 public IP/DNS, instance id, account, region).
   2. Evidence   for those hosts plus every host with QID 5004519 (MCP SDK) or 48301 (MCP Inspector), one call
-                for (see mcp_evidence.py; --wide-host-selection: hosts with any AI QID in ai_ig_qids.json):
+                for (see mcp_evidence.py):
                   running processes  45517 / 45551 / 45565 / 45594
                   Docker containers  45367   (image, command, host->container ports)
                   listening ports    45472 Windows netstat, 45388 Linux
@@ -54,14 +54,10 @@ import mcp_scan_prep as prep                      # noqa: E402  VM detection pag
 import mcp_evidence as mev                        # noqa: E402  processes/containers/ports/CSAM/appliances
 from server import totalai                        # noqa: E402  TotalAI asset create + scan launch
 
-__version__ = "1.5.0"                             # semver; every change gets a CHANGELOG.md entry
+__version__ = "1.5.1"                             # semver; every change gets a CHANGELOG.md entry
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
 # step 1 selects hosts with an MCP QID: MCP Server Detected, MCP SDK Detected, MCP Inspector Detected
 MCP_SELECT_QIDS = ("48288", "5004519", "48301")
-# --wide-host-selection: also every AI QID in this list (GPU, AI apps, AI libraries, ...)
-AI_QIDS_FILES = (os.path.join(_HERE, "ai_ig_qids.json"),                       # shipped with the script
-                 os.path.join(_HERE, "..", "..", "..", "qualys-kb", "ai_ig_qids.json"))  # fallback if missing: repo copy
 DONE = {"FINISHED", "COMPLETED", "ERROR", "FAILED", "CANCELED", "CANCELLED", "NO_HOST_ALIVE"}
 STRONG_48288 = {"definitive"}
 WEAK_48288 = {"likely_network", "auth_required", "self_described"}
@@ -184,30 +180,13 @@ def detections(api, auth, qids, what, save_dir=None, ids=None, ips=None, scope=N
     return prep.vm_detections(api, auth, base, what, save_dir)
 
 
-def ai_qids(wide=False):
-    """QIDs that put a host in scope: the MCP QIDs, or with wide=True (--wide-host-selection) also every AI QID in
-    ai_ig_qids.json."""
-    base = set(MCP_SELECT_QIDS)
-    if not wide:
-        return sorted(base, key=int)
-    for f in AI_QIDS_FILES:
-        try:
-            with open(f) as fh:
-                return sorted(set(map(str, json.load(fh)["qids"])) | base, key=int)
-        except (OSError, ValueError, KeyError):
-            continue
-    err(f"AI QID list not found ({AI_QIDS_FILES[0]}) - only hosts with an MCP QID ({', '.join(sorted(base, key=int))}) "
-        "are in scope")
-    return sorted(base, key=int)
+def select_qids():
+    """QIDs that put a host in scope: the MCP QIDs."""
+    return sorted(MCP_SELECT_QIDS, key=int)
 
 
-def wide_selection(a):
-    return bool(getattr(a, "wide_host_selection", False))
-
-
-def select_label(a):
-    return ("QID 48288 or any MCP / AI QID (--wide-host-selection)" if wide_selection(a) else
-            "an MCP QID (" + ", ".join(MCP_SELECT_QIDS) + ")")
+def select_label():
+    return "an MCP QID (" + ", ".join(MCP_SELECT_QIDS) + ")"
 
 
 def host_ids(pages):
@@ -475,11 +454,11 @@ def fetch_hld(a, gw, tok, ids):
     if a.ips or ids:
         scope_ids = ids
     else:
-        log(f"[1/6] hosts with {select_label(a)} ({'tags ' + a.tags if a.tags else 'all hosts'}"
+        log(f"[1/6] hosts with {select_label()} ({'tags ' + a.tags if a.tags else 'all hosts'}"
             f", scanned in the last {years * 12} months, {found_label(a)}) - new host detection API, IDs only")
         scope_ids = sorted(host_ids(prep.hld_detections(gw, tok, {
             "hostTarget": hld_target(a),
-            "qidFilter": {"selectBy": "QIDS", "includeQids": [int(q) for q in ai_qids(wide_selection(a))]},
+            "qidFilter": {"selectBy": "QIDS", "includeQids": [int(q) for q in select_qids()]},
             "showIgs": True, "showResults": False}, "ai-hosts", a.save_xml, years,
             found_since=found_since(a))), key=int)
         log(f"      {len(scope_ids)} host(s)")
@@ -575,9 +554,9 @@ def fetch(a, api, auth, gw=None, tok=None):
     if a.ips or ids:
         scope_ids = ids
     else:
-        log(f"[1/6] hosts with {select_label(a)} on {api} ({scope}) - one pass, IDs only")
+        log(f"[1/6] hosts with {select_label()} on {api} ({scope}) - one pass, IDs only")
         scope_ids = sorted(host_ids(prep.vm_detections(api, auth, {
-            "action": "list", "qids": ",".join(ai_qids(wide_selection(a))), "show_results": "0", "show_igs": "1",
+            "action": "list", "qids": ",".join(select_qids()), "show_results": "0", "show_igs": "1",
             "status": "New,Active,Re-Opened", "truncation_limit": "1000", "output_format": "XML", **vs},
             "ai-hosts", a.save_xml)), key=int)
         log(f"      {len(scope_ids)} host(s)")
@@ -1207,9 +1186,6 @@ def build_parser():
     sp.add_argument("--scan-years", type=int, default=1, choices=range(1, 6), metavar="N",
                     help=adv("new API only: read hosts last scanned in the past N years, one 12-month window per "
                              "call (default 1; raised automatically to cover --days)"))
-    sp.add_argument("--wide-host-selection", action="store_true",
-                    help=adv("also read hosts with any AI QID in tool/ai_ig_qids.json (GPU, AI apps, AI libraries), "
-                             "not only hosts with an MCP QID (48288, 5004519, 48301). More hosts, slower"))
     sp.add_argument("--min-confidence", choices=["confirmed", "likely", "potential"], default="likely",
                     help="lowest confidence to plan as create (default likely); lower ones are listed as skip")
     sc = sp.add_mutually_exclusive_group()
