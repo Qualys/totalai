@@ -3,7 +3,7 @@
 The cases come from an MCP detection review: a local test bench, real-world QID 48288 result shapes and field reports.
 Run: python3 -m unittest discover -s tests -v   (from the mcp-to-totalai folder)
 """
-import os, sys, unittest
+import os, sys, unittest, unittest.mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tool"))
 import mcp_evidence as mev       # noqa: E402
@@ -277,6 +277,74 @@ class FetchCalls(unittest.TestCase):
         scoped = [c for c in calls if "ids" in c]
         self.assertEqual(len(scoped), 3)                             # 650 hosts / 300 per call
         self.assertTrue(all("48288" in c["qids"].split(",") and c["show_results"] == "1" for c in scoped))
+
+
+class HostSelection(unittest.TestCase):
+    """Step 1 selects hosts by the MCP QIDs only; --wide-host-selection adds every AI QID in ai_ig_qids.json."""
+
+    def _step1_qids(self, **kw):
+        import types
+        import mcp_detect_to_scan as m2t
+        calls = []
+        def fake(api, auth, params, what, save_dir=None, fatal=True):
+            calls.append(dict(params))
+            return [b"<R/>"]
+        old = m2t.prep.vm_detections
+        m2t.prep.vm_detections = fake
+        try:
+            m2t.fetch(types.SimpleNamespace(**dict(dict(from_xml=None, ids=None, ips=None, tags=None, save_xml=None),
+                                                   **kw)), "https://qualysapi.example", "x")
+        finally:
+            m2t.prep.vm_detections = old
+        self.assertEqual(len(calls), 1)                              # no host found: step 2 is not called
+        return calls[0]["qids"].split(",")
+
+    def test_default_is_the_mcp_qids(self):
+        import mcp_detect_to_scan as m2t
+        self.assertEqual(m2t.ai_qids(), ["48288", "48301", "5004519"])
+        self.assertEqual(self._step1_qids(), ["48288", "48301", "5004519"])
+        self.assertEqual(self._step1_qids(wide_host_selection=False), ["48288", "48301", "5004519"])
+
+    def test_wide_host_selection_adds_the_ai_list(self):
+        import json
+        import mcp_detect_to_scan as m2t
+        with open(m2t.AI_QIDS_FILES[0]) as f:
+            listed = set(json.load(f)["qids"])
+        wide = self._step1_qids(wide_host_selection=True)
+        self.assertEqual(set(wide), listed | set(m2t.MCP_SELECT_QIDS))
+        self.assertIn("45649", wide)                                 # GPU: only with the flag
+        self.assertNotIn("45649", m2t.ai_qids())
+
+    def test_wide_host_selection_on_the_new_api(self):
+        import types
+        import mcp_detect_to_scan as m2t
+        bodies = []
+        old = m2t.prep.hld_detections
+        m2t.prep.hld_detections = lambda gw, tok, body, *a, **k: bodies.append(body) or [b"<R/>"]
+        try:
+            for wide in (False, True):
+                m2t.fetch(types.SimpleNamespace(from_xml=None, ids=None, ips=None, tags=None, save_xml=None,
+                                                vm_api="new", scan_years=1, days=30, wide_host_selection=wide),
+                          "https://api.example", "x", "https://gw.example", "tok")
+        finally:
+            m2t.prep.hld_detections = old
+        self.assertEqual(sorted(bodies[0]["qidFilter"]["includeQids"]), [48288, 48301, 5004519])
+        self.assertGreater(len(bodies[1]["qidFilter"]["includeQids"]), 3)
+
+    def test_plan_flag(self):
+        import mcp_detect_to_scan as m2t
+        ap = m2t.build_parser()
+        self.assertFalse(ap.parse_args(["plan"]).wide_host_selection)
+        self.assertTrue(ap.parse_args(["plan", "--wide-host-selection"]).wide_host_selection)
+
+    def test_evidence_qids_not_read(self):
+        """QIDs that added nothing to any MCP row are not read (containers, listening, web replies, images,
+        traceroute)."""
+        read = set(mev.EVIDENCE_QIDS.split(",")) | set(mev.SUPPORT_QIDS)
+        for q in ("48206", "370440", "45374", "12230", "13910", "45266", "86565", "45006", "123782"):
+            self.assertNotIn(q, read)
+        for q in ("45367", "45388", "45472", "48118", "82023", "45038", "45460", "90065", "48207", "993308"):
+            self.assertIn(q, read)
 
 
 def collapse(text):
@@ -655,6 +723,662 @@ class GatewayTokenRenewal(unittest.TestCase):
                 prep._hld_open(prep.urllib.request.Request("https://gw.example/x"), "t")
         finally:
             prep.urllib.request.urlopen, prep.time.sleep = old_u, old_s
+
+
+
+# ---------------------------------------------------------------- process identity, ports, paths, names, auth
+HDR = "User\tPID\tCPU\tMEM\tVSZ\tRSS\tTTY\tSTAT\tETIME\tSTART\tTIME\tCOMMAND\tRealPath\tPackageName\tVersion\tArguments\t"
+
+
+def ps(exe, args):
+    return f"root\t7\t0\t0\t1\t1\t?\tSsl\t1\tWed\t0:01\t{exe}\t{exe}\t \t \t{args}\t"
+
+
+class FolderOnlyName(unittest.TestCase):
+    def test_install_folder_is_not_an_mcp_name(self):            # non-MCP programs under an mcp-named folder
+        for cmd in ("/opt/mcp-tools/venvs/litellm/bin/python /opt/mcp-tools/venvs/litellm/bin/litellm --port 4000",
+                    "/opt/mcp-tools/venvs/x/bin/python -m pylsp --tcp --host 0.0.0.0 --port 2087",
+                    '"C:\\Program Files\\aria2\\aria2c.exe" --enable-rpc --dir=C:\\ProgramData\\mcp-tools\\aria2'):
+            self.assertEqual(mev.mcp_strength(cmd), "folder", cmd)
+
+    def test_flag_value_is_not_an_mcp_name(self):                # '--auth realm-mcp' names a realm, not the program
+        self.assertEqual(mev.mcp_strength("/opt/x/python /opt/x/api.py --port 9000 --auth realm-mcp"), "folder")
+
+    def test_program_script_package_image_child_are_names(self):
+        for cmd in ("/usr/local/bin/mcpgo-server -transport streamable -addr 0.0.0.0:9000",
+                    "/usr/bin/python3 /usr/local/bin/mcp-proxy --host 0.0.0.0 --port 9001 -- docker run -i --rm mcp/time",
+                    "node /srv/app/node_modules/supergateway/dist/index.js --stdio 'python s.py' --port 9002",
+                    "/home/u/.local/share/pipx/venvs/mcp/bin/python /srv/s.py --port 9003",
+                    "/srv/venv/bin/python -m mcp_server_fetch --port 9004",
+                    "/srv/venv/bin/python /srv/server.py --port 9005 --name github-mcp"):
+            self.assertEqual(mev.mcp_strength(cmd), "name", cmd)
+
+    def test_transport_flag_is_its_own_class(self):
+        self.assertEqual(mev.mcp_strength("/usr/bin/php /opt/mcp-x/server.php --transport sse --port 9006"), "flag")
+
+    def test_spring_mcp_disabled_is_not_mcp(self):
+        self.assertEqual(mev.mcp_strength("java -jar /opt/a/spring-mcp-app.jar --spring.ai.mcp.server.enabled=false"), "")
+
+    def test_folder_only_stays_potential(self):
+        procs = mev.parse_processes("\n".join((HDR, ps(
+            "/opt/mcp-x/v/bin/python", "/opt/mcp-x/v/bin/python /opt/mcp-x/decoy.py --host 0.0.0.0 --port 9100 --path /api"))))
+        ev = dict(processes={k: dict(v, qid="45565", last="x") for k, v in procs.items()},
+                  containers=[], listening={"9100"}, net_open=set(), has_listen_data=True, last={})
+        c = mev.host_candidates(ev)[0]["9100"]
+        self.assertEqual(c["confidence"], "potential")
+        self.assertIn("folder", c["note"])
+
+
+class PortsPathsNames(unittest.TestCase):
+    def test_listen_address_forms(self):
+        self.assertEqual(mev.port_in("mcpgo -transport sse -addr 0.0.0.0:9310"), "9310")
+        self.assertEqual(mev.port_in("McpServer --urls http://0.0.0.0:5000"), "5000")
+        self.assertEqual(mev.port_in("java -jar mcp.jar --server.port=8085"), "8085")
+        self.assertEqual(mev.bind_of("mcp-x -addr 127.0.0.1:9000"), "127.0.0.1")
+
+    def test_loopback_listen_address_is_dropped(self):
+        out = mev.parse_processes("\n".join((HDR, ps("/usr/local/bin/mcp-go", "-transport sse -addr 127.0.0.1:9200"))))
+        self.assertNotIn("9200", out)
+
+    def test_path_from_argv_and_bridge_defaults(self):
+        self.assertEqual(mev.transport_of("python s.py --transport sse --path /api/mcp --port 1")[1:], ("/api/mcp", True))
+        self.assertEqual(mev.transport_of("supergateway --stdio x --port 1 --ssePath /events")[1:], ("/events", True))
+        self.assertEqual(mev.transport_of("supergateway --stdio x --outputTransport streamableHttp "
+                                          "--streamableHttpPath /gw/mcp --port 1")[1:], ("/gw/mcp", True))
+        self.assertEqual(mev.transport_of("/usr/local/bin/mcp-proxy --host 0.0.0.0 --port 9301 --stateless -- "
+                                          "docker run -i mcp/x")[1:], ("/mcp", True))
+        self.assertEqual(mev.transport_of("python s.py --port 1")[1:], ("/mcp", False))
+
+    def test_names(self):
+        self.assertEqual(mev.mcp_name("mcp-proxy --port 1 -- docker run -i --rm --memory 384m -e A=b mcp/s3-tables:1"),
+                         "s3-tables")
+        self.assertEqual(mev.mcp_name("npm exec supergateway@4.5.0 --stdio /usr/local/bin/uvx mcp-server-time@1 "
+                                      "--port 1"), "mcp-server-time")
+        self.assertEqual(mev.mcp_name("python s.py --port 1 --name py-default"), "py-default")
+        self.assertEqual(mev.mcp_name("supergateway --stdio /opt/a/b/rmcp-x --transport stdio --port 1"), "rmcp-x")
+
+    def test_auth_kind_from_argv_value_never_kept(self):
+        self.assertEqual(mev.auth_of("python s.py --port 1 --auth bearer --token-file /run/s/t"), "bearer")
+        self.assertEqual(mev.auth_of("supergateway --stdio x --port 1 --apiKey SECRETVALUE123"), "api-key")
+        self.assertEqual(mev.auth_of("python s.py --port 1 --no-auth"), "")
+        self.assertNotIn("SECRETVALUE123", mev.redact("supergateway --stdio x --port 1 --apiKey SECRETVALUE123"))
+
+
+class ListenersAndContainers(unittest.TestCase):
+    def test_windows_netstat_owner(self):
+        t = ("Proto  Local Address          Foreign Address        State\n"
+             "TCP    0.0.0.0:9312          0.0.0.0:0              LISTENING\n[McpServer.exe]\n"
+             "TCP    127.0.0.1:9313        0.0.0.0:0              LISTENING\n[mcp-local.exe]\n"
+             "TCP    0.0.0.0:445            0.0.0.0:0              LISTENING\nCan not obtain ownership information\n")
+        self.assertEqual(mev.parse_listen_owners(t), {"9312": "mcpserver.exe"})
+
+    def test_owner_listener_becomes_candidate(self):
+        ev = dict(processes={}, containers=[], listening={"9312"}, net_open=set(), has_listen_data=True,
+                  last={"45472": "2026-12-22T00:00:00Z"}, listen_owner={"9312": "mcpserver.exe"},
+                  portless=[dict(cmd='"C:\\a\\McpServer.exe" --stateless', exe="mcpserver.exe", qid="45517",
+                                 last="2026-12-22T00:00:00Z")])
+        c = mev.host_candidates(ev)[0]
+        self.assertIn("9312", c)
+        self.assertIn("netstat", c["9312"]["note"])
+
+    def test_loopback_only_listener_dropped(self):
+        loop = set()
+        lst = mev.parse_listening("tcp LISTEN 0 4096 127.0.0.1:19331 0.0.0.0:*\ntcp LISTEN 0 511 0.0.0.0:9331 0.0.0.0:*\n",
+                                  loop)
+        procs = mev.parse_processes("\n".join((HDR, ps("/usr/bin/java", "-jar /a/spring-mcp.jar --server.port=19331 "
+                                                                         "--spring.ai.mcp.server.protocol=SYNC"))))
+        ev = dict(processes={k: dict(v, qid="45565", last="x") for k, v in procs.items()}, containers=[],
+                  listening=lst, loopback=loop, net_open=set(), has_listen_data=True, last={})
+        self.assertNotIn("19331", mev.host_candidates(ev)[0])
+
+    def test_name_match_with_a_container_does_not_hide_a_host_process(self):
+        procs = mev.parse_processes("\n".join((HDR, ps("node", "npm exec supergateway@4.5.0 --stdio "
+                                                                 "/usr/local/bin/uvx mcp-server-time@1 --port 9311"))))
+        ev = dict(processes={k: dict(v, qid="45565", last="x") for k, v in procs.items()},
+                  containers=[dict(name="t", image="mcp/time", command="mcp-server-time", status="Up 1 h", pub=[],
+                                   unpub=[], qid="45367", last="x")],
+                  listening={"9311"}, net_open=set(), has_listen_data=True, last={})
+        self.assertEqual(mev.host_candidates(ev)[0]["9311"]["path"], "/sse")
+
+
+class MergeScannerRecord(unittest.TestCase):
+    def test_scanner_record_folds_into_agent_host(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tool"))
+        import mcp_detect_to_scan as m
+        empty = dict(processes={}, containers=[], listening=set(), net_open=set(), reached=set(), last={},
+                     has_listen_data=False, scanner_scan={}, portless=[], listen_owner={})
+        hosts = {"1": dict(ip="10.0.0.5", public_ip="198.51.100.7", asset_id="a1"),
+                 "2": dict(ip="198.51.100.7", dns="public-198-51-100-7.example")}
+        ev = {"1": dict(empty, processes={"9000": {}}, has_listen_data=True),
+              "2": dict(empty, net_open={"9000"}, scanner_scan=dict(start="2026-12-22T00:00:00Z"))}
+        d48 = {("2", "9000"): [dict(host_id="2", verdict="definitive")]}
+        out = m.merge_scanner_records(hosts, {}, ev, d48, {"1"}, empty)
+        self.assertEqual(out, {"2": "1"})
+        self.assertIn(("1", "9000"), d48)
+        self.assertIn("9000", ev["1"]["net_open"])
+        self.assertIn(("198.51.100.7", "9000"), ev["1"]["reached"])
+
+    def test_shared_address_is_not_merged(self):
+        import mcp_detect_to_scan as m
+        empty = dict(processes={}, containers=[], listening=set(), net_open=set(), reached=set(), last={},
+                     has_listen_data=False, scanner_scan={}, portless=[], listen_owner={})
+        hosts = {"1": dict(public_ip="198.51.100.7"), "3": dict(public_ip="198.51.100.7"), "2": dict(ip="198.51.100.7")}
+        ev = {"1": dict(empty), "3": dict(empty), "2": dict(empty)}
+        self.assertEqual(m.merge_scanner_records(hosts, {}, ev, {}, {"1", "3"}, empty), {})
+
+
+
+# ---------------------------------------------------------------- QID 48288 agent lines, services, images, software
+def host_xml(*detections, hid="7", ip="10.0.0.5"):
+    """One VM detection XML page: detections are (qid, results) or (qid, results, port)."""
+    from xml.sax.saxutils import escape
+    dets = "".join(f"<DETECTION><QID>{d[0]}</QID>" + (f"<PORT>{d[2]}</PORT>" if len(d) > 2 else "") +
+                   f"<LAST_FOUND_DATETIME>2026-12-20T00:00:00Z</LAST_FOUND_DATETIME><RESULTS>{escape(d[1])}</RESULTS>"
+                   "</DETECTION>" for d in detections)
+    return (f"<HOST_LIST_VM_DETECTION_OUTPUT><RESPONSE><HOST_LIST><HOST><ID>{hid}</ID><IP>{ip}</IP><DETECTION_LIST>"
+            f"{dets}</DETECTION_LIST></HOST></HOST_LIST></RESPONSE></HOST_LIST_VM_DETECTION_OUTPUT>").encode()
+
+
+def psline(cmd, env="LANG=C.UTF-8 PATH=/usr/bin HOME=/root"):
+    return f"root      4242  0.1  0.5 123456 45678 ?        Ssl  Dec21   1:02 {cmd} {env}"
+
+
+AGENT48 = "\n\n".join(("MCP Server detected",
+    psline("/usr/bin/python3 /usr/local/bin/mcp-proxy --host 0.0.0.0 --port 9401 -- docker run -i --rm "
+           "-e REGION=x mcp/fetch", "LANG=C.UTF-8 API_TOKEN=s3cr3tvalue123 USER_AGENT=npm/10 node/v24 linux x64"),
+    psline("node /opt/node/bin/mcp-server-everything streamableHttp", "PORT=9402 HOME=/home/app"),
+    psline("/srv/venv/bin/python /srv/weather-mcp/server.py --host 127.0.0.1 --port 9403"),
+    psline("/srv/venv/bin/python -m example_mcp --port 9404 --api-key abcdefSECRET99")))
+
+
+class AgentProcessLines(unittest.TestCase):
+    def test_environment_is_cut_from_the_command(self):
+        cmd, env = mev.split_env("node s.js --port 1 LANG=C TOKEN=abc DESC=a b c")
+        self.assertEqual(cmd, "node s.js --port 1")
+        self.assertIn("TOKEN=abc", env)
+        self.assertEqual(mev.split_env("docker run -e A=b -e C=d mcp/x PATH=/bin")[0], "docker run -e A=b -e C=d mcp/x")
+        self.assertEqual(mev.split_env("env PORT=1 python s.py HOME=/root")[0], "env PORT=1 python s.py")
+
+    def test_48288_agent_lines_are_processes(self):
+        ev = mev.collect([host_xml(("48288", AGENT48))])["7"]
+        self.assertEqual(set(ev["processes"]), {"9401", "9402", "9404"})       # 9403 binds loopback only
+        self.assertEqual(ev["processes"]["9401"]["path"], "/mcp")              # mcp-proxy server mode
+        self.assertEqual(ev["processes"]["9401"]["server"], "fetch")
+        self.assertEqual(ev["processes"]["9402"]["qid"], "48288")             # port from the environment (PORT=)
+
+    def test_nothing_from_the_environment_or_a_secret_flag_is_kept(self):
+        ev = mev.collect([host_xml(("48288", AGENT48))])["7"]
+        out = repr(ev)
+        for bad in ("s3cr3tvalue123", "API_TOKEN", "USER_AGENT", "node/v24", "linux x64", "HOME=", "abcdefSECRET99"):
+            self.assertNotIn(bad, out)
+
+    def test_server_everything_global_command_has_a_known_path(self):
+        ev = mev.collect([host_xml(("48288", AGENT48))])["7"]
+        self.assertEqual((ev["processes"]["9402"]["path"], ev["processes"]["9402"]["path_known"]), ("/mcp", True))
+        self.assertEqual(mev.transport_of("node /usr/bin/mcp-server-everything sse")[:2], ("sse", "/sse"))
+
+    def test_48288_with_a_port_is_a_network_result_not_a_process_list(self):
+        ev = mev.collect([host_xml(("48288", "HTTP/1.1 200 OK\n\n" + psline("python mcp_srv.py --port 9405"),
+                                    "9405"))])["7"]
+        self.assertEqual(ev["processes"], {})
+
+
+SVC45460 = "\n".join(('"acpid.service","ACPI event daemon ","loaded/active/running"',
+                      '"weather-mcp-9501.service","Weather tools","loaded/active/running"',
+                      '"\u25cf","failed Docs bridge","docs-mcp.service/loaded/failed"',
+                      '"minecraft-panel.service","Minecraft MCP mod tools","loaded/active/running"',
+                      '"tools-api.service","Model Context Protocol server for tools","loaded/active/running"',
+                      '"numcpus-agent.service","CPU counter","loaded/active/running"'))
+SVC90065 = "\n".join(("Name Status Description ", "AppIDSvc   Application Identity ",
+                      "McpManagementService   McpManagementService ", "Example Agent   Example Agent ",
+                      "McpFiles started MCP file server ", "W32Time started Windows Time "))
+
+
+class ServicesImagesSoftware(unittest.TestCase):
+    def test_systemd_units(self):
+        svc = mev.parse_services(SVC45460)
+        self.assertEqual(len(svc), 6)
+        self.assertEqual(svc[2], dict(name="docs-mcp.service", desc="Docs bridge", state="loaded/failed"))
+        self.assertEqual({x["name"] for x in svc if mev.is_mcp_service(x)},
+                         {"weather-mcp-9501.service", "docs-mcp.service", "tools-api.service"})
+
+    def test_decoy_with_mcp_in_the_description_only_is_not_mcp(self):
+        self.assertFalse(mev.is_mcp_service(dict(name="minecraft-panel.service", desc="Minecraft MCP mod tools")))
+        self.assertFalse(mev.is_mcp_service(dict(name="numcpus-agent.service", desc="CPU counter")))
+
+    def test_windows_services(self):
+        svc = mev.parse_services(SVC90065)
+        self.assertIn(dict(name="Example Agent", desc="Example Agent", state=""), svc)
+        self.assertEqual([x["name"] for x in svc if mev.is_mcp_service(x)], ["McpFiles"])   # not Windows' own
+
+    def test_images(self):
+        t = ("REPOSITORY_-_TAG_-_IMAGE ID_-_CREATED AT_-_SIZE\nmcp/fetch_-_latest_-_sha256:ab_-_2026-01-01_-_1MB\n"
+             "example/numcpus_-_1_-_sha256:cd_-_2026-01-01_-_1MB\n<none>_-_<none>_-_sha256:ef_-_2026-01-01_-_1MB")
+        imgs = mev.parse_images(t)
+        self.assertEqual(len(imgs), 2)
+        self.assertEqual([i["repo"] for i in imgs if mev.mcp_named(i["repo"])], ["mcp/fetch"])
+
+    def test_software_kinds(self):
+        kinds = {n: mev.software_kind(n) for n in (
+            "@modelcontextprotocol/server-memory", "weather-mcp-server", "@example/mcp", "mcp", "mcp-types",
+            "@modelcontextprotocol/sdk", "github.com/example/mcp-go", "fastmcp", "supergateway", "mcp-proxy",
+            "github.com/example/numcpus", "jinja2")}
+        self.assertEqual(kinds, {"@modelcontextprotocol/server-memory": "server", "weather-mcp-server": "server",
+                                 "@example/mcp": "server", "mcp": "sdk", "mcp-types": "sdk",
+                                 "@modelcontextprotocol/sdk": "sdk", "github.com/example/mcp-go": "sdk",
+                                 "fastmcp": "sdk", "supergateway": "bridge", "mcp-proxy": "bridge",
+                                 "github.com/example/numcpus": "", "jinja2": ""})
+
+    def test_generic_module_name_gives_way_to_the_container_name(self):
+        c = dict(name="tools_remote", image="example/tools", command="sh -c 'uvicorn mcpserver:app --port 8000'")
+        self.assertEqual(mev.container_server(c), "tools_remote")
+        self.assertEqual(mev.container_server(dict(c, command="npx -y @modelcontextprotocol/server-memory")),
+                         "server-memory")
+        self.assertEqual(mev.software_kind("github.com/example/weather-mcp-server/v2"), "server")
+
+    def test_software_list(self):
+        t = ("SoftwareName\tSoftwareVersion\tTechnologyName\t\n@modelcontextprotocol/server-memory\t2.2.4\tNode.js\t\n"
+             "mcp\t1.27.1\tPython\t\njinja2\t3.0.3\tPython\t")
+        self.assertEqual(mev.parse_software(t)[1], dict(name="mcp", version="1.27.1", tech="Python"))
+
+
+def support_pages():
+    procs = "\n".join((HDR, ps("/srv/venv/bin/python", "/srv/venv/bin/python /srv/app/server.py --transport sse --port 9501"),
+                       ps("node", "node /usr/lib/node_modules/supergateway/dist/index.js --stdio "
+                                  "npx -y @modelcontextprotocol/server-memory --port 9502")))
+    imgs = "REPOSITORY_-_TAG_-_IMAGE ID_-_CREATED AT_-_SIZE\nmcp/github_-_latest_-_sha256:ab_-_2026-01-01_-_1MB"
+    soft = ("SoftwareName\tSoftwareVersion\tTechnologyName\t\n@modelcontextprotocol/server-memory\t2.2.4\tNode.js\t\n"
+            "mcp\t1.27.1\tPython\t\nsupergateway\t4.5.0\tNode.js\t")
+    listen = "tcp LISTEN 0 5 0.0.0.0:9501 0.0.0.0:*\ntcp LISTEN 0 5 0.0.0.0:9502 0.0.0.0:*\n"
+    return [host_xml(("45565", procs), ("45388", listen), ("45460", SVC45460), ("48207", imgs), ("993308", soft))]
+
+
+class SupportingEvidence(unittest.TestCase):
+    def cands(self, pages):
+        import types
+        import mcp_detect_to_scan as m
+        a = types.SimpleNamespace(days=0, scanner="auto", appliance=None)
+        return {c["port"]: c for c in m.build(a, pages, pages, m.DEFAULT_VERDICTS, None, None, None, None)[0]}
+
+    def test_supporting_column_and_name_from_service(self):
+        c = self.cands(support_pages())
+        self.assertEqual(set(c), {"9501", "9502"})                            # the image alone adds no row
+        self.assertIn("systemd unit weather-mcp-9501.service", c["9501"]["supporting"])
+        self.assertEqual(c["9501"]["server"], "weather-mcp-9501")            # name from the service with its port
+        self.assertIn("package @modelcontextprotocol/server-memory 2.2.4", c["9502"]["supporting"])
+        self.assertIn("bridge supergateway 4.5.0", c["9502"]["supporting"])
+
+    def test_sdk_list_only_on_potential_process_rows(self):
+        procs = "\n".join((HDR, ps("/srv/venv/bin/python", "/srv/venv/bin/python /srv/app/run.py --transport http "
+                                                           "--port 9503")))
+        soft = "SoftwareName\tSoftwareVersion\tTechnologyName\t\nmcp\t1.27.1\tPython\t"
+        c = self.cands([host_xml(("45565", procs), ("993308", soft))])["9503"]
+        self.assertEqual(c["confidence"], "potential")                       # path not in the command
+        self.assertIn("MCP libraries on the host: mcp 1.27.1", c["supporting"])
+
+    def test_confidence_does_not_change(self):
+        pages = support_pages()
+        plain = self.cands([host_xml(*[(q, t) for q, t in [
+            (d.findtext("QID"), d.findtext("RESULTS")) for d in __import__("xml.etree.ElementTree", fromlist=["x"])
+            .fromstring(pages[0]).iter("DETECTION")] if q in ("45565", "45388")])])
+        withs = self.cands(pages)
+        self.assertEqual({p: c["confidence"] for p, c in plain.items()},
+                         {p: c["confidence"] for p, c in withs.items()})
+
+    def test_image_or_package_alone_is_never_a_server(self):
+        imgs = "REPOSITORY_-_TAG_-_IMAGE ID_-_CREATED AT_-_SIZE\nmcp/github_-_latest_-_sha256:ab_-_2026-01-01_-_1MB"
+        soft = "SoftwareName\tSoftwareVersion\tTechnologyName\t\n@modelcontextprotocol/server-memory\t2.2.4\tNode.js\t"
+        self.assertEqual(self.cands([host_xml(("48207", imgs), ("993308", soft), ("45460", SVC45460))]), {})
+
+    def test_running_mcp_service_with_a_listening_port_is_potential(self):
+        svc = '"mcp-9601.service","Docs tools","loaded/active/running"\n"mcp-9602.service","x","loaded/active/running"'
+        listen = "tcp LISTEN 0 5 0.0.0.0:9601 0.0.0.0:*\ntcp LISTEN 0 5 127.0.0.1:9602 0.0.0.0:*\n"
+        c = self.cands([host_xml(("45460", svc), ("45388", listen))])
+        self.assertEqual(set(c), {"9601"})                                    # 9602 listens on loopback only
+        self.assertEqual((c["9601"]["confidence"], c["9601"]["source"]), ("potential", "service QID 45460"))
+
+    def test_service_without_listener_or_mcp_name_adds_nothing(self):
+        svc = ('"mcp-9603.service","Docs tools","loaded/active/running"\n'
+               '"tools-9604.service","Model Context Protocol server","loaded/active/running"\n'
+               '"mcp-9605.service","Stopped tools","loaded/inactive/dead"')
+        listen = "tcp LISTEN 0 5 0.0.0.0:9604 0.0.0.0:*\ntcp LISTEN 0 5 0.0.0.0:9605 0.0.0.0:*\n"
+        self.assertEqual(self.cands([host_xml(("45460", svc), ("45388", listen))]), {})
+
+    def test_unmatched_items_become_a_note(self):
+        notes = mev.attach_support({}, mev.collect_support(support_pages())["7"])
+        self.assertTrue(any("mcp/github" in n for n in notes))
+
+    def test_folder_only_process_is_not_promoted_by_a_service(self):
+        procs = "\n".join((HDR, ps("/opt/mcp-tools/v/bin/python", "/opt/mcp-tools/v/bin/python /opt/mcp-tools/api.py "
+                                                                  "--port 9501 --path /api")))
+        c = self.cands([host_xml(("45565", procs), ("45388", "tcp LISTEN 0 5 0.0.0.0:9501 0.0.0.0:*\n"),
+                                 ("45460", SVC45460))])
+        self.assertEqual(c["9501"]["confidence"], "potential")
+        self.assertIn("folder", c["9501"]["note"])
+
+
+# ---------------------------------------------------------------- review of 1.5.0: regression tests
+def _empty_ev():
+    return dict(processes={}, containers=[], listening=set(), net_open=set(), reached=set(), last={},
+                has_listen_data=False, scanner_scan={}, portless=[], listen_owner={}, loopback_procs=[])
+
+
+def _cands(procs_text, listening, **kw):
+    procs = mev.parse_processes("\n".join((HDR, procs_text)), **kw)
+    ev = dict(_empty_ev(), processes={k: dict(v, qid="45565", last="x") for k, v in procs.items() if k.isdigit()},
+              listening=set(listening), has_listen_data=True)
+    return mev.host_candidates(ev)[0]
+
+
+def _host(hid, ip, dets, asset_id="", public_ip="", found="2026-12-20T00:00:00Z"):
+    """One HOST element: dets are (qid, results[, port[, last found]])."""
+    from xml.sax.saxutils import escape
+    md = (f"<METADATA><EC2><ATTRIBUTE><NAME>latest/meta-data/public-ipv4</NAME><VALUE>{public_ip}</VALUE></ATTRIBUTE>"
+          f"</EC2></METADATA>") if public_ip else ""
+    out = "".join(f"<DETECTION><QID>{d[0]}</QID>" + (f"<PORT>{d[2]}</PORT>" if len(d) > 2 and d[2] else "") +
+                  f"<LAST_FOUND_DATETIME>{d[3] if len(d) > 3 else found}</LAST_FOUND_DATETIME>"
+                  f"<RESULTS>{escape(d[1])}</RESULTS></DETECTION>" for d in dets)
+    return (f"<HOST><ID>{hid}</ID><ASSET_ID>{asset_id}</ASSET_ID><IP>{ip}</IP>{md}<DETECTION_LIST>{out}"
+            f"</DETECTION_LIST></HOST>")
+
+
+def _page(*hosts):
+    return ("<HOST_LIST_VM_DETECTION_OUTPUT><RESPONSE><HOST_LIST>" + "".join(hosts) +
+            "</HOST_LIST></RESPONSE></HOST_LIST_VM_DETECTION_OUTPUT>").encode()
+
+
+def _build(pages, scanner="auto", days=0, cutoff=None, csam=None, scanner_lookup=None, support_lookup=None):
+    import types
+    import mcp_detect_to_scan as m
+    a = types.SimpleNamespace(days=days, scanner=scanner, appliance=None)
+    lookup = (lambda ids: {i: csam[i] for i in ids if i in csam}) if csam is not None else None
+    return {c["port"]: c for c in m.build(a, pages, pages, m.DEFAULT_VERDICTS, cutoff, lookup, lambda: [],
+                                          scanner_lookup, support_lookup)[0]}
+
+
+class TransportFlagOnly(unittest.TestCase):                      # B1
+    def test_transport_flag_without_an_mcp_word_stays_potential(self):
+        for args, port in (("-transport http -addr 0.0.0.0:9000 -base-path /api", "9000"),
+                           ("--transport sse --port 9001 --path /events", "9001")):
+            self.assertEqual(mev.mcp_strength("/usr/local/bin/myapi " + args), "transport")
+            c = _cands(ps("/usr/local/bin/myapi", args), {port})[port]
+            self.assertEqual(c["confidence"], "potential")
+            self.assertIn("--transport", c["note"])
+        self.assertEqual(mev.mcp_strength("java -jar billing.jar --transport http --server.port=8443 --endpoint /b"),
+                         "transport")
+
+    def test_real_mcp_commands_still_likely(self):
+        for exe, args, port in (("/usr/bin/php", "/opt/mcp-x/server.php --transport sse --port 9006", "9006"),
+                                ("/usr/local/bin/mcpgo-server", "-transport sse -addr 0.0.0.0:9007", "9007"),
+                                ("node", "node /srv/weather-mcp/dist/index.js --transport sse --port 9008", "9008")):
+            self.assertEqual(_cands(ps(exe, args), {port})[port]["confidence"], "likely", args)
+
+    def test_qualys_flagged_agent_line_keeps_a_transport_flag(self):
+        self.assertEqual(mev.mcp_strength("/usr/local/bin/tools --transport sse --port 9009", flagged=True), "flag")
+        ev = mev.collect([host_xml(("48288", "MCP Server detected\n\n" +
+                                    psline("/usr/local/bin/tools --transport sse --port 9009 --path /sse")))])["7"]
+        self.assertEqual(ev["processes"]["9009"]["strength"], "flag")
+
+
+class LongCommandLines(unittest.TestCase):                       # B2
+    def assertFast(self, fn, arg, limit=0.5):
+        import time
+        t0 = time.perf_counter()
+        fn(arg)
+        self.assertLess(time.perf_counter() - t0, limit, f"{fn.__name__} on {arg[:40]!r}...")
+
+    def test_200_flags_after_mcp_proxy_parse_fast(self):
+        line = "/usr/bin/python3 /usr/local/bin/mcp-proxy " + " ".join(f"--flag-{i} value{i}" for i in range(200))
+        for fn in (mev.mcp_strength, mev.transport_of, mev.mcp_name, mev.identity, mev.port_in, mev.redact,
+                   mev.auth_of, mev.bind_of):
+            self.assertFast(fn, line)
+        self.assertFast(mev.parse_processes, "\n".join((HDR, ps("/usr/bin/python3", line))))
+        self.assertFast(mev.parse_processes, psline(line))
+
+    def test_adversarial_words_parse_fast(self):
+        for unit in ("--a ", "--a b ", "mcp-proxy ", "mcp_", "MCP", "mcp-server-everything", "a.", "a-", "x-mcp",
+                     "token", "--token", "supergateway --stdio ", "a/", "@a", "MCP_", "mcp:", "1:"):
+            cmd = ("mcp-proxy " + unit * 2000)[:5000]
+            for fn in (mev.mcp_strength, mev.transport_of, mev.mcp_name, mev.port_in, mev.redact, mev.split_env,
+                       mev.command_of, mev.bind_of):
+                self.assertFast(fn, cmd)
+
+    def test_command_is_cut_before_matching(self):
+        self.assertLessEqual(len(mev.command_of(psline("node /srv/mcp-server.js " + "x" * 50000))), mev.MAX_CMD)
+        rows = mev.process_rows("\n".join((HDR, ps("node", "node /srv/mcp-server.js " + "y" * 50000))))
+        self.assertLessEqual(len(rows[0][0]), mev.MAX_CMD)
+
+
+class MergeExposureAndWindow(unittest.TestCase):                 # B3, S1
+    def setUp(self):
+        import mcp_detect_to_scan as m
+        self.m = m
+        m.log = lambda *a: None
+
+    def test_port_seen_only_on_the_private_address_is_not_external(self):
+        hosts = {"1": dict(ip="10.0.0.5", public_ip="198.51.100.7", asset_id="a1"), "2": dict(ip="198.51.100.7")}
+        ev = {"1": dict(_empty_ev(), processes={"8000": {}}, has_listen_data=True, net_open={"8000"}),
+              "2": dict(_empty_ev(), net_open={"443"})}
+        self.assertEqual(self.m.merge_scanner_records(hosts, {}, ev, {}, {"1"}, _empty_ev()), {"2": "1"})
+        self.assertNotIn(("198.51.100.7", "8000"), ev["1"]["reached"])
+        self.assertIn(("198.51.100.7", "443"), ev["1"]["reached"])
+        self.assertEqual(mev.exposure(hosts["1"], "8000", ev["1"]["reached"]), "external-unverified")
+        self.assertEqual(mev.exposure(hosts["1"], "443", ev["1"]["reached"]), "external")
+
+    def test_internally_seen_port_not_external_in_build(self):
+        listen = "tcp LISTEN 0 5 0.0.0.0:8000 0.0.0.0:*\n"
+        procs = "\n".join((HDR, ps("node", "node /srv/mcp-server.js --port 8000 --path /mcp")))
+        page = _page(_host("1", "10.0.0.5", [("45565", procs), ("45388", listen), ("82023", "8000\tunknown\n")],
+                           public_ip="198.51.100.7"),
+                     _host("2", "198.51.100.7", [("82023", "443\thttps\n")]))
+        c = _build([page])["8000"]
+        self.assertEqual(c["exposure"], "external-unverified")
+
+    def test_current_csam_public_ip_wins_over_the_host_record(self):
+        hosts = {"1": dict(ip="10.0.0.5", public_ip="198.51.100.7", asset_id="11"), "2": dict(ip="198.51.100.9"),
+                 "3": dict(ip="198.51.100.7")}
+        ev = {"1": dict(_empty_ev(), processes={"8000": {}}, has_listen_data=True),
+              "2": dict(_empty_ev(), net_open={"8000"}), "3": dict(_empty_ev(), net_open={"8000"})}
+        out = self.m.merge_scanner_records(hosts, {"11": dict(public_ip="198.51.100.9")}, ev, {}, {"1"}, _empty_ev())
+        self.assertEqual(out, {"2": "1"})                     # the old address .7 is not host 1's any more
+
+    def test_address_claimed_by_a_host_outside_the_agent_set_is_not_merged(self):
+        hosts = {"1": dict(ip="10.0.0.5", public_ip="198.51.100.7"), "4": dict(ip="10.0.0.6", public_ip="198.51.100.7"),
+                 "2": dict(ip="198.51.100.7")}
+        ev = {"1": dict(_empty_ev(), processes={"8000": {}}), "4": _empty_ev(), "2": dict(_empty_ev(), net_open={"1"})}
+        self.assertEqual(self.m.merge_scanner_records(hosts, {}, ev, {}, {"1"}, _empty_ev()), {})
+
+    def test_scanner_data_older_than_the_agent_window_is_not_merged(self):
+        hosts = {"1": dict(ip="10.0.0.5", public_ip="198.51.100.7"), "2": dict(ip="198.51.100.7")}
+        ev = {"1": dict(_empty_ev(), processes={"8000": {}}, last={"45565": "2026-12-20T00:00:00Z"}),
+              "2": dict(_empty_ev(), net_open={"8000"}, last={"82023": "2026-09-01T00:00:00Z"})}
+        self.assertEqual(self.m.merge_scanner_records(hosts, {}, ev, {}, {"1"}, _empty_ev()), {})
+        self.assertNotIn("8000", ev["1"]["net_open"])
+        ev["2"]["last"]["82023"] = "2026-12-01T00:00:00Z"     # within 30 days of the agent's evidence
+        self.assertEqual(self.m.merge_scanner_records(hosts, {}, ev, {}, {"1"}, _empty_ev()), {"2": "1"})
+
+    def test_with_days_the_cutoff_is_the_window(self):
+        from datetime import datetime, timezone
+        hosts = {"1": dict(ip="10.0.0.5", public_ip="198.51.100.7"), "2": dict(ip="198.51.100.7")}
+        ev = {"1": dict(_empty_ev(), processes={"8000": {}}, last={"45565": "2026-12-20T00:00:00Z"}),
+              "2": dict(_empty_ev(), net_open={"8000"}, last={"82023": "2026-12-10T00:00:00Z"})}
+        cutoff = datetime(2026, 12, 15, tzinfo=timezone.utc)
+        self.assertEqual(self.m.merge_scanner_records(hosts, {}, ev, {}, {"1"}, _empty_ev(), cutoff), {})
+
+
+class EnvironmentCut(unittest.TestCase):                         # S2, N7
+    def test_name_value_arguments_are_not_the_environment(self):
+        for cmd in ("uv run --with mcp==1.6 server.py --transport sse --port 8000 --path /sse",
+                    "mcp-proxy --port 9000 -- docker run -i --rm --mount type=bind,src=/data,dst=/data mcp/filesystem",
+                    "docker run --label k=v -p 8000:8000 mcp/x", "helm upgrade x --set image.tag=1 --set A=B chart",
+                    "docker run -e API_KEY=x --build-arg V=1 mcp/y", "make PORT=8000 --jobs 2"):
+            self.assertEqual(mev.split_env(cmd), (cmd, ""), cmd)
+        self.assertEqual(mev.transport_of(mev.command_of(psline(
+            "uv run --with mcp==1.6 server.py --transport sse --port 8000 --path /sse")))[1], "/sse")
+        self.assertEqual(mev.mcp_name("mcp-proxy --port 9000 -- docker run -i --rm --mount type=bind,src=/d,dst=/d "
+                                      "mcp/filesystem"), "filesystem")
+
+    def test_trailing_environment_is_still_cut(self):
+        self.assertEqual(mev.split_env("node s.js --port 1 --verbose LANG=C PATH=/bin HOME=/root")[0],
+                         "node s.js --port 1 --verbose LANG=C")
+        self.assertEqual(mev.command_of(psline("node s.js --port 1 --verbose", "LANG=C PATH=/bin HOME=/root")),
+                         "node s.js --port 1 --verbose")
+        cmd, env = mev.split_env("node mcp.js --port 1 BASH_FUNC_x%%=() {  echo mcp-server --port 2; } LANG=C")
+        self.assertEqual(cmd, "node mcp.js --port 1")
+        for line in AGENT48.split("\n\n")[1:]:
+            self.assertNotRegex(mev.command_of(line), r"HOME=|PATH=|API_TOKEN|USER_AGENT|node/v24|linux x64")
+
+
+class SupportingEvidenceFetch(unittest.TestCase):                # S3
+    def test_support_qids_are_not_in_the_evidence_call(self):
+        ev = set(mev.EVIDENCE_QIDS.split(","))
+        self.assertFalse(ev & set(mev.SUPPORT_QIDS))
+
+    def test_support_read_only_for_candidate_hosts_and_services_for_listening_hosts(self):
+        listen = "tcp LISTEN 0 5 0.0.0.0:9501 0.0.0.0:*\ntcp LISTEN 0 5 0.0.0.0:9601 0.0.0.0:*\n"
+        procs = "\n".join((HDR, ps("node", "node /srv/mcp-server.js --port 9501 --path /mcp")))
+        page = _page(_host("1", "10.0.0.5", [("45565", procs), ("45388", listen)]),
+                     _host("2", "10.0.0.6", [("45388", listen)]),
+                     _host("3", "10.0.0.7", [("45565", "\n".join((HDR, ps("sshd", "/usr/sbin/sshd -D"))))]))
+        calls = []
+        svc = '"mcp-9601.service","Docs tools","loaded/active/running"'
+
+        def lookup(ids, svc_ids):
+            calls.append((ids, svc_ids))
+            return [_page(_host("2", "10.0.0.6", [("45460", svc)]))]
+        c = _build([page], support_lookup=lookup)
+        self.assertEqual(calls, [(["1"], ["2"])])
+        self.assertEqual(set(c), {"9501", "9601"})             # 9601 from host 2's service rule
+
+    def test_fetch_support_uses_the_api_of_the_evidence_call(self):
+        import types
+        from unittest import mock
+        import mcp_detect_to_scan as m
+        a = types.SimpleNamespace(vm_api_used="classic", save_xml=None, days=0, tags=None, scan_years=1)
+        with mock.patch.object(m, "detections", return_value=["p"]) as d:
+            self.assertEqual(m.fetch_support(a, "api", "auth", "gw", "tok", ["7", "8"], mev.SUPPORT_QIDS, "s"), ["p"])
+        self.assertEqual(d.call_args[0][2], ",".join(mev.SUPPORT_QIDS))
+        self.assertEqual(d.call_args[1]["ids"], ["7", "8"])
+        a.vm_api_used = "new"
+        with mock.patch.object(prep, "hld_detections", return_value=["q"]) as h:
+            self.assertEqual(m.fetch_support(a, "api", "auth", "gw", "tok", ["7"], mev.SERVICE_QIDS, "s"), ["q"])
+        body = h.call_args[0][2]
+        self.assertEqual((body["hostTarget"], body["qidFilter"]["includeQids"]), ({"hostIds": [7]}, [45460, 90065]))
+        self.assertEqual(m.fetch_support(a, "api", "auth", "gw", "tok", [], mev.SERVICE_QIDS, "s"), [])
+
+    def test_parse_reads_only_the_asked_qids(self):
+        from unittest import mock
+        page = host_xml(("45565", "x"), ("993308", "SoftwareName\tSoftwareVersion\n" + "a\t1\n" * 10))
+        with mock.patch.object(prep, "classify_agent", side_effect=AssertionError("parsed")):
+            self.assertEqual(prep.parse([page], qids={prep.QID_SERVER}), [])
+
+
+class LoopbackBinds(unittest.TestCase):                          # S4
+    def test_loopback_forms(self):
+        for cmd in ("mcp-server-x --host=localhost:8000 --port 8000", "mcp-server-x --host 127.0.0.2 --port 8000",
+                    "mcp-server-x --host 0:0:0:0:0:0:0:1 --port 8000", "mcp-server-x --host '[::1]' --port 8000",
+                    "mcp-server-x --listen [::1]:8000", "mcp-server-x --bind 127.0.0.1 --port 8000",
+                    "mcp-x -addr 127.0.0.1:9000"):
+            self.assertTrue(mev.is_loopback(mev.bind_of(cmd)), cmd)
+        for cmd in ("mcp-server-x --host 0.0.0.0 --port 8000", "mcp-server-x --bind 10.0.0.5 --port 8000",
+                    "mcp-server-x --listen [::]:8000"):
+            self.assertFalse(mev.is_loopback(mev.bind_of(cmd)), cmd)
+
+    def test_loopback_process_is_noted(self):
+        procs = mev.parse_processes("\n".join((HDR, ps("/srv/venv/bin/python",
+                                                       "/srv/weather-mcp/server.py --host 127.0.0.1 --port 9403"))))
+        self.assertNotIn("9403", procs)
+        ev = dict(_empty_ev(), loopback_procs=[dict(p, qid="45565", last="x") for p in procs["loopback"]])
+        out, notes = mev.host_candidates(ev)
+        self.assertEqual(out, {})
+        self.assertTrue(any("9403" in n and "loopback" in n for n in notes), notes)
+
+    def test_loopback_only_host_is_noted_in_the_run_log(self):
+        import mcp_detect_to_scan as m
+        procs = "\n".join((HDR, ps("/srv/venv/bin/python", "/srv/weather-mcp/server.py --host 127.0.0.1 --port 9403")))
+        logged = []
+        with unittest.mock.patch.object(m, "log", side_effect=lambda *a: logged.append(" ".join(map(str, a)))):
+            self.assertEqual(_build([host_xml(("45565", procs))]), {})
+        self.assertTrue(any("9403" in x and "loopback" in x for x in logged), logged)
+
+    def test_loopback_listeners(self):
+        loop = set()
+        ports = mev.parse_listening("tcp LISTEN 0 5 127.0.0.2:9701 0.0.0.0:*\ntcp6 0 0 ::1:9702 :::* LISTEN\n"
+                                    "tcp LISTEN 0 5 [::ffff:127.0.0.1]:9703 [::]:*\ntcp LISTEN 0 5 0.0.0.0:9704 0.0.0.0:*\n",
+                                    loop)
+        self.assertEqual((ports, loop), ({"9704"}, {"9701", "9702", "9703"}))
+
+
+class AuthKindOnly(unittest.TestCase):                           # S5
+    def test_auth_value_is_never_kept(self):
+        import mcp_detect_to_scan as m
+        for cmd, kind in (("mcp-x --auth-mode jwt_k9Zq2SigningKeyValue --port 1", "jwt"),
+                          ("mcp-x --auth-type oauth2SecretValue77 --port 1", "oauth"),
+                          ("mcp-x --auth api_key --port 1", "api-key"), ("mcp-x --auth=XAuth --port 1", "token")):
+            self.assertEqual(mev.auth_of(cmd), kind, cmd)
+            self.assertIn(kind, mev.AUTH_VOCAB)
+        self.assertEqual(mev.auth_kind("jwt_k9Zq2SigningKeyValue"), "jwt")
+        self.assertEqual(mev.auth_kind("SomethingElse123"), "unknown")
+        note = m.auth_note(dict(action="create", auth_hint="jwt_k9Zq2SigningKeyValue"))
+        self.assertNotIn("k9zq2", note.lower())
+        self.assertIn("AUTH REQUIRED (jwt", note)
+        self.assertIn("QID 48288 auth challenge", m.auth_note(dict(action="create", auth_hint=m.AUTH_48288)))
+
+
+class PortlessRedacted(unittest.TestCase):                       # N1
+    def test_portless_command_is_redacted_and_keeps_the_kind(self):
+        out = mev.parse_processes("\n".join((HDR, ps("C:\\a\\McpServer.exe",
+                                                     "C:\\a\\McpServer.exe --api-key ghsecretvalue99 --auth bearer"))))
+        self.assertNotIn("ghsecretvalue99", repr(out))
+        self.assertEqual(out["portless"][0]["auth"], "bearer")
+        self.assertIn("<redacted>", out["portless"][0]["cmd"])
+
+
+class MoreNits(unittest.TestCase):
+    def test_stronger_process_replaces_the_evidence(self):                # N2
+        out = mev.parse_processes("\n".join((HDR, ps("/srv/v/bin/python", "/opt/mcp-x/a.py --port 9801 --path /x"),
+                                             ps("node", "node /srv/mcp-server-y.js --port 9801 --path /y"))))
+        self.assertEqual((out["9801"]["strength"], out["9801"]["path"]), ("name", "/y"))
+        self.assertIn("mcp-server-y", out["9801"]["cmd"])
+
+    def test_old_handshake_name_does_not_rename_a_row(self):              # N3
+        from datetime import datetime, timezone
+        init = results('HTTP/1.1 200 OK\nContent-Type: application/json\n\n{"jsonrpc":"2.0","id":1,"result":{'
+                       '"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"OldName","version":"1"}}}')
+        procs = "\n".join((HDR, ps("node", "node /srv/mcp-server-new.js --port 8000 --path /mcp")))
+        page = _page(_host("1", "10.0.0.5", [("45565", procs, "", "2026-12-21T00:00:00Z"),
+                                              ("45388", "tcp LISTEN 0 5 0.0.0.0:8000 0.0.0.0:*\n", "",
+                                               "2026-12-21T00:00:00Z"),
+                                              ("48288", init, "8000", "2026-11-01T00:00:00Z")]))
+        c = _build([page], days=10, cutoff=datetime(2026, 12, 15, tzinfo=timezone.utc))["8000"]
+        self.assertNotEqual(c["server"], "OldName")
+        self.assertIn("mcp-server-new", c["server"])
+        self.assertNotEqual(c["confidence"], "confirmed")
+
+    def test_no_scanner_history_for_external_scans(self):                  # N4 + scanner-history skip
+        procs = "\n".join((HDR, ps("node", "node /srv/mcp-server.js --port 8000 --path /mcp")))
+        page = _page(_host("1", "10.0.0.5", [("45565", procs), ("45388", "tcp LISTEN 0 5 0.0.0.0:8000 0.0.0.0:*\n"),
+                                              ("45038", "Start time: Mon, Dec 21 2026, 00:00:00 GMT")]))
+        seen = []
+        lookup = lambda want, apps: seen.append(dict(want)) or {}
+        _build([page], scanner="EXTERNAL", scanner_lookup=lookup)
+        self.assertEqual(seen, [])
+        _build([page], scanner="auto", scanner_lookup=lookup)          # internal host: its scanner is looked up
+        self.assertEqual(list(seen[0]), ["1"])
+
+    def test_service_port_known_only_to_csam(self):                       # N5
+        svc = '"mcp-9701.service","Docs tools","loaded/active/running"'
+        page = _page(_host("1", "10.0.0.5", [("45460", svc), ("45388", "tcp LISTEN 0 5 0.0.0.0:22 0.0.0.0:*\n")],
+                           asset_id="11"))
+        csam = {"11": dict(open_ports={"9701"}, port_seen={}, instance_state="", public_ip="", public_dns="",
+                           cloud_provider="")}
+        self.assertIn("9701", _build([page], csam=csam))
+
+    def test_package_folder_above_dist_is_the_name(self):                  # N6
+        cmd = "node /srv/mcp-server-postgres/build/index.js --port 3001"
+        self.assertEqual(mev.mcp_strength(cmd), "name")
+        self.assertEqual(mev.mcp_name(cmd), "mcp-server-postgres")
+        self.assertEqual(mev.mcp_strength("node /srv/app/dist/index.js --port 3001"), "")
 
 
 if __name__ == "__main__":

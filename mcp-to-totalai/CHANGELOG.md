@@ -17,6 +17,73 @@ To upgrade, replace the whole folder but keep your `.env` and `out/`.
 
 ---
 
+## 1.5.0 (2026-12-22)
+
+More MCP servers rated `likely`, one row per server, better names, paths, exposure and auth hints, all from data
+Qualys already collects, and fewer QIDs read. The tool is an interim bridge until the Qualys platform supports MCP
+servers natively, so it reads only the QIDs that help find or describe MCP servers. The CSV gains one column
+(`supporting`) and loses the read-only `scan_route_last_hop` column; existing CSVs and commands keep working.
+
+- **Hosts are selected by the MCP QIDs only.** Step 1 now reads hosts with QID 48288 (MCP Server Detected), 5004519
+  (MCP SDK Detected) or 48301 (MCP Inspector Detected), instead of every AI QID (GPU, AI apps, AI libraries). The AI
+  QIDs selected many hosts with no MCP server, whose evidence was then downloaded for nothing. The full AI list is
+  still in `tool/ai_ig_qids.json`: `plan --wide-host-selection` reads those hosts too.
+- **Fewer evidence QIDs.** QIDs that only repeated what another QID already gives are no longer read: containers
+  48206 and 370440 (45367 has the same list), listening sockets 45374 (45388 has the same ports), web replies 12230,
+  13910, 45266 and 86565 (48118 has the same scanned addresses; 45266 has none), Docker images 123782 (48207 has the
+  same images) and traceroute 45006, which only filled the `scan_route_last_hop` column. That column is removed;
+  `apply` never read it.
+
+- **One row per server.** When the network scanner keeps a separate host record for a machine's public address, it
+  is joined to the agent's host record with the same public IP or DNS name. The scanner's open ports (QID 82023),
+  web replies and QID 48288 results then count for the agent's processes: the same server is no longer listed twice,
+  and most `external-unverified` rows become `external`. Guards: the agent host's current public address is used
+  (CSAM first, then the host record's cloud metadata); the address must belong to exactly one host record in the
+  run; ports the scanner saw on one address never count as reached on another (an internally scanned port does not
+  become `external`); and scanner-record data older than the agent's evidence window is not used (see README →
+  Good to know).
+- **Paths.** Read from the command line (`--path`, `--ssePath`, `--streamableHttpPath`, `--mount-path`, ...) and from
+  the fixed defaults of supergateway, mcp-proxy (server mode) and server-everything, so far fewer rows say
+  "/mcp assumed" and more servers are `likely`.
+- **Names.** From `--name`, the `docker run` image, the npx / uvx package, the program a bridge starts, `-m module`
+  an MCP-named program file, or the package folder above `dist` / `build` / `src` / `lib`. On a confirmed row (a
+  QID 48288 handshake in the `--days` window) the server's own name from QID 48288 wins.
+- **Ports.** More listen-address forms: `-addr host:port`, `--listen`, `--bind`, `--urls http://host:port`,
+  `--server.port=`. A process bound to loopback (`127.0.0.0/8`, `::1` in any spelling, `localhost`, also with a
+  `:port`, from `--host`, `--bind`, `--listen` or `--addr`), or whose port is seen listening on loopback only, is
+  left out with a note in the run log (it cannot be scanned).
+- **Fewer missed servers.** A process on the host is no longer hidden because an unrelated container shares its name
+  or a number in its command. On Windows, a listener whose owner program (`netstat -abn`) is MCP-named is a
+  candidate even without a port on its command line.
+- **QID 48288 process lines.** QID 48288 results from the Cloud Agent list the processes it flagged as MCP servers,
+  with their environment. These are now read like the process lists, which finds servers missing from a long
+  process list or whose port is set only in the environment. The environment part is cut off and never kept; only a
+  listen port may be read from it. It starts at the trailing `NAME=value` words; `name=value` arguments of the
+  command (`--with pkg==1`, `--mount type=...`, `--label k=v`, `--set k=v`, `-e K=V`) stay part of the command.
+- **MCP naming judged on what runs.** `mcp` only in a folder name or a flag value of a command is labelled and kept
+  at `potential`, and so is a command whose only MCP sign is a `--transport` flag (many other programs have one),
+  unless QID 48288 flagged the process. `--spring.ai.mcp.server.enabled=false` is not an MCP server.
+- **Supporting evidence** (new `supporting` column): systemd units (QID 45460), Windows services (90065), container
+  images (48207) and installed software (993308), read in a second call: all of them for the hosts with an
+  MCP server candidate, and the service lists only for the other hosts with listening ports (for the service rule;
+  up to 300 hosts in all, one call reads everything for them).
+  They never change the confidence, and images and installed software never add a server. A server with no
+  name can take the name of a service that has its port in its name. A running MCP-named service whose name holds a
+  port the agent sees listening, with no other evidence for that port, is listed as `potential` (for example a
+  server whose port is a bare argument such as `server.mjs 8123`). Windows' own `McpManagementService`, `mcp` inside another word
+  and `MCP` only in a service description do not count.
+- **Auth column.** Says `AUTH REQUIRED (<kind>)` when the command line asks for auth (`--auth bearer`, `--apiKey`,
+  `--oauth...`, `--token-file`, ...) or QID 48288 saw an auth challenge. The kind is one of a fixed list (bearer,
+  basic, oauth, api-key, jwt, mtls, digest, cookie, sigv4, sso, token, unknown); a flag value is never copied.
+- **Long command lines.** Command lines are cut to 4 KB before any pattern runs, and the patterns that could
+  backtrack on long or crafted command lines are now walks over the words, so a process started with unusual
+  arguments cannot slow `plan` down.
+- **Faster.** Scanner history (the VMDR scan list) is looked up only for MCP servers scanned with an internal
+  appliance; external servers need no appliance. This saves several large scan fetches and avoids HTTP 409
+  (API concurrency limit) retries.
+- README: a table of the QIDs used to select hosts and the QIDs read as evidence, and what each one is used for.
+  Evidence QIDs are read only for the hosts already selected, never to select hosts.
+
 ## 1.4.0 (2026-12-21)
 
 Uses the new VMDR host detection API when your subscription has it: several times faster. The CSV and the commands
@@ -52,9 +119,9 @@ Faster on large subscriptions. The CSV, commands and options are unchanged.
 - README: how to narrow the first call with `--tags` (for example a dynamic "Vuln (QID) Exist" tag).
 - Latest VM API versions: host detection `/api/6.0` (was 4.0), scan list `/api/4.0` (was 2.0), scanner appliance
   list `/api/3.0` (was 2.0). Qualys supports an older major version for six months after a newer one is released.
-  Checked on a test subscription: same parameters accepted, and the same output (detection: identical elements and
-  values on 8 MCP hosts with QID 48288 and all evidence QIDs; appliance 3.0 only adds hardware fields).
-- Same plan as 1.3.0 on test data (60 servers in the default 30-day window, 233 over all history).
+  The newer versions accept the same parameters and return the same output (appliance 3.0 only adds hardware
+  fields).
+- The plan is the same as with 1.3.0.
 
 ## 1.3.0 (2026-12-17)
 

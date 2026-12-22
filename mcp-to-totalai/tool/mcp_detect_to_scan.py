@@ -5,11 +5,11 @@ mcp_detect_to_scan.py - Qualys MCP evidence -> TotalAI MCP assets -> TotalAI sca
 Flow:
   1. Detect     QID 48288 "MCP Server Detected" (network probe) with RESULTS and cloud metadata
                 (host_metadata=all: EC2 public IP/DNS, instance id, account, region).
-  2. Evidence   for those hosts plus every host with an AI/MCP IG QID, one call for
-                (see mcp_evidence.py):
+  2. Evidence   for those hosts plus every host with QID 5004519 (MCP SDK) or 48301 (MCP Inspector), one call
+                for (see mcp_evidence.py; --wide-host-selection: hosts with any AI QID in ai_ig_qids.json):
                   running processes  45517 / 45551 / 45565 / 45594
-                  Docker containers  45367 / 48206 / 370440   (image, command, host->container ports)
-                  listening ports    45472 Windows netstat, 45388 / 45374 Linux
+                  Docker containers  45367   (image, command, host->container ports)
+                  listening ports    45472 Windows netstat, 45388 Linux
                   network scan       82023 open TCP ports + the address the scanner reached (Host: headers)
   3. CSAM       (default on, --no-csam) open ports, cloud instance state, public IP per asset.
      Scanner history (default on, --no-scanner-history): QID 45038 start time -> VM scan list -> scan header
@@ -54,9 +54,12 @@ import mcp_scan_prep as prep                      # noqa: E402  VM detection pag
 import mcp_evidence as mev                        # noqa: E402  processes/containers/ports/CSAM/appliances
 from server import totalai                        # noqa: E402  TotalAI asset create + scan launch
 
-__version__ = "1.4.0"                             # semver; every change gets a CHANGELOG.md entry
+__version__ = "1.5.0"                             # semver; every change gets a CHANGELOG.md entry
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
+# step 1 selects hosts with an MCP QID: MCP Server Detected, MCP SDK Detected, MCP Inspector Detected
+MCP_SELECT_QIDS = ("48288", "5004519", "48301")
+# --wide-host-selection: also every AI QID in this list (GPU, AI apps, AI libraries, ...)
 AI_QIDS_FILES = (os.path.join(_HERE, "ai_ig_qids.json"),                       # shipped with the script
                  os.path.join(_HERE, "..", "..", "..", "qualys-kb", "ai_ig_qids.json"))  # fallback if missing: repo copy
 DONE = {"FINISHED", "COMPLETED", "ERROR", "FAILED", "CANCELED", "CANCELLED", "NO_HOST_ALIVE"}
@@ -127,12 +130,12 @@ def setup_logging(prefix):
 COLS = ["result", "action", "name", "url", "endpoints", "scanner_type", "scanner_appliance_name",
         "scanner_appliance_id", "scanner_tags", "confidence", "exposure", "warning", "auth",
         "totalai_asset_id", "totalai_scan_id", "scan_status", "scan_date", "totalai_scanner", "error",
-        "scanner_match", "source", "server", "note", "evidence", "host_id", "qualys_asset_id", "ip", "dns",
+        "scanner_match", "source", "server", "note", "evidence", "supporting", "host_id", "qualys_asset_id", "ip", "dns",
         "public_ip", "public_dns", "os", "cloud", "account", "region", "instance_id", "instance_state",
         "agent_last_checked_in", "agent_last_activity", "inventory_last_updated", "last_vm_scan",
         "asset_last_modified", "port_last_seen_csam", "port_listening", "port_open_by_scan", "last_found",
         "last_scanner_scan", "scanner_used", "scanner_used_type", "scanner_used_id", "scanner_used_online",
-        "scan_ref", "scan_title", "scan_launched", "scan_route_last_hop", "scanner_note", "scanner_appliance_vm_id",
+        "scan_ref", "scan_title", "scan_launched", "scanner_note", "scanner_appliance_vm_id",
         "platform", "api_url", "gateway_url"]
 ACTIONS = ("create", "rescan", "skip")
 
@@ -181,18 +184,30 @@ def detections(api, auth, qids, what, save_dir=None, ids=None, ips=None, scope=N
     return prep.vm_detections(api, auth, base, what, save_dir)
 
 
-def ai_qids():
-    """AI / MCP information-gathering QIDs that put a host in scope."""
-    base = {str(prep.QID_SERVER), str(prep.QID_SDK)}
+def ai_qids(wide=False):
+    """QIDs that put a host in scope: the MCP QIDs, or with wide=True (--wide-host-selection) also every AI QID in
+    ai_ig_qids.json."""
+    base = set(MCP_SELECT_QIDS)
+    if not wide:
+        return sorted(base, key=int)
     for f in AI_QIDS_FILES:
         try:
             with open(f) as fh:
                 return sorted(set(map(str, json.load(fh)["qids"])) | base, key=int)
         except (OSError, ValueError, KeyError):
             continue
-    err(f"AI QID list not found ({AI_QIDS_FILES[0]}) - only hosts with QID {prep.QID_SERVER} / {prep.QID_SDK} are "
-        "in scope")
+    err(f"AI QID list not found ({AI_QIDS_FILES[0]}) - only hosts with an MCP QID ({', '.join(sorted(base, key=int))}) "
+        "are in scope")
     return sorted(base, key=int)
+
+
+def wide_selection(a):
+    return bool(getattr(a, "wide_host_selection", False))
+
+
+def select_label(a):
+    return ("QID 48288 or any MCP / AI QID (--wide-host-selection)" if wide_selection(a) else
+            "an MCP QID (" + ", ".join(MCP_SELECT_QIDS) + ")")
 
 
 def host_ids(pages):
@@ -460,10 +475,11 @@ def fetch_hld(a, gw, tok, ids):
     if a.ips or ids:
         scope_ids = ids
     else:
-        log(f"[1/6] hosts with QID {prep.QID_SERVER} or any AI/MCP IG QID ({'tags ' + a.tags if a.tags else 'all hosts'}"
+        log(f"[1/6] hosts with {select_label(a)} ({'tags ' + a.tags if a.tags else 'all hosts'}"
             f", scanned in the last {years * 12} months, {found_label(a)}) - new host detection API, IDs only")
         scope_ids = sorted(host_ids(prep.hld_detections(gw, tok, {
-            "hostTarget": hld_target(a), "qidFilter": {"selectBy": "QIDS", "includeQids": [int(q) for q in ai_qids()]},
+            "hostTarget": hld_target(a),
+            "qidFilter": {"selectBy": "QIDS", "includeQids": [int(q) for q in ai_qids(wide_selection(a))]},
             "showIgs": True, "showResults": False}, "ai-hosts", a.save_xml, years,
             found_since=found_since(a))), key=int)
         log(f"      {len(scope_ids)} host(s)")
@@ -530,6 +546,7 @@ def fetch(a, api, auth, gw=None, tok=None):
                      "either); drop one of them, or use --vm-api classic")
         log("      --ids / --ips with --tags: using the classic VM API (the new API cannot narrow IDs by tag)")
         use_new = False
+    a.vm_api_used = "new" if use_new else "classic"
     if use_new:
         try:
             return fetch_hld(a, gw, tok, ids)
@@ -542,6 +559,7 @@ def fetch(a, api, auth, gw=None, tok=None):
             if a.vm_api == "new":
                 sys.exit(f"new host detection API failed: {e}\nrun again, or use --vm-api classic")
             err(f"      new host detection API failed ({e}) - using the classic VM API instead")
+        a.vm_api_used = "classic"
     scope = f"IPs {a.ips}" if a.ips else (f"{len(ids)} host id(s)" if ids else "whole subscription")
     vs = vm_scope(a)
     if vs:
@@ -557,9 +575,9 @@ def fetch(a, api, auth, gw=None, tok=None):
     if a.ips or ids:
         scope_ids = ids
     else:
-        log(f"[1/6] hosts with QID {prep.QID_SERVER} or any AI/MCP IG QID on {api} ({scope}) - one pass, IDs only")
+        log(f"[1/6] hosts with {select_label(a)} on {api} ({scope}) - one pass, IDs only")
         scope_ids = sorted(host_ids(prep.vm_detections(api, auth, {
-            "action": "list", "qids": ",".join(ai_qids()), "show_results": "0", "show_igs": "1",
+            "action": "list", "qids": ",".join(ai_qids(wide_selection(a))), "show_results": "0", "show_igs": "1",
             "status": "New,Active,Re-Opened", "truncation_limit": "1000", "output_format": "XML", **vs},
             "ai-hosts", a.save_xml)), key=int)
         log(f"      {len(scope_ids)} host(s)")
@@ -583,24 +601,82 @@ def fetch(a, api, auth, gw=None, tok=None):
     return (hints or pages), pages
 
 
-def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list, scanner_lookup=None):
+def fetch_support(a, api, auth, gw, tok, ids, qids, what):
+    """Supporting-evidence QIDs (services, images, installed software) for the given host IDs only, through the same
+    VM API as the evidence (new host detection API or classic). A batch that fails is logged and added to FAILED."""
+    if not ids:
+        return []
+    if getattr(a, "vm_api_used", "classic") == "new":
+        body = {"qidFilter": {"selectBy": "QIDS", "includeQids": [int(q) for q in qids]}, "showIgs": True,
+                "showResults": True, "showAssetId": True}
+        pages, step = [], 1000
+        n = -(-len(ids) // step)
+        for k in range(0, len(ids), step):
+            label = f"{what} {k // step + 1}/{n}"
+            try:
+                pages += prep.hld_detections(gw, tok, dict(body, hostTarget={"hostIds": [int(i) for i in ids[k:k + step]]},
+                                                           assetsPerPage=step), label, a.save_xml, scan_years(a),
+                                             found_since=found_since(a))
+            except (prep.VMApiError, prep.HLDUnavailable) as e:
+                FAILED.append(f"{label} (hosts {k + 1}-{min(k + step, len(ids))}): {e}")
+                err(f"  {label} FAILED, skipped - its hosts have no supporting evidence in this plan: {e}")
+        return pages
+    vs = vm_scope(a)
+    if found_since(a):
+        vs = dict(vs, detection_processed_after=found_since(a))
+    return detections(api, auth, ",".join(qids), what, a.save_xml, ids=list(ids), scope=vs, fatal=False)
+
+
+def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list, scanner_lookup=None,
+          support_lookup=None):
     """-> (candidates, det_rows). csam_lookup(asset_ids) -> {asset_id: csam}; appliance_list() -> [...];
-    scanner_lookup(hosts, apps) -> {host_id: which scanner last scanned it}"""
-    hosts = host_details(det_pages + ev_pages)
+    scanner_lookup(hosts, apps) -> {host_id: which scanner last scanned it};
+    support_lookup(host_ids, service_host_ids) -> supporting-evidence pages (all SUPPORT_QIDS for host_ids, the
+    service lists only for service_host_ids); None: the supporting QIDs are read from ev_pages (--from-xml, tests)."""
+    hosts = host_details(ev_pages if det_pages is ev_pages else det_pages + ev_pages)
     ev = mev.collect(ev_pages)
     # with --days, det_pages = QID 48288 at any date + the containers of those hosts (for MCP paths only)
     ev_paths = ev if det_pages is ev_pages else mev.collect(det_pages)
-    det_rows = [r for r in prep.parse(det_pages) if r["qid"] == prep.QID_SERVER] if det_pages else []
+    det_rows = prep.parse(det_pages, qids={prep.QID_SERVER}) if det_pages else []
     d48 = {}
     for r in det_rows:
         if r.get("port"):
             d48.setdefault((r["host_id"], str(r["port"])), []).append(r)
 
     empty = dict(processes={}, containers=[], listening=set(), net_open=set(), reached=set(), last={},
-                 has_listen_data=False, scanner_scan={}, route=[])
-    pre = {hid: mev.host_candidates(ev.get(hid, empty))[0] for hid in set(ev) | {k[0] for k in d48}}
+                 has_listen_data=False, scanner_scan={}, portless=[], listen_owner={}, loopback_procs=[])
+    pre, pre_notes = {}, {}
+    for hid in set(ev) | {k[0] for k in d48}:
+        pre[hid], pre_notes[hid] = mev.host_candidates(ev.get(hid, empty))
     mcp_hosts = {h for h, c in pre.items() if c} | {k[0] for k in d48}
-    csam = csam_lookup([hosts.get(h, {}).get("asset_id") for h in mcp_hosts]) if csam_lookup else {}
+    # scanner-only host records (IP-tracked, network scan only) that are the public address of an agent host
+    agent_hosts = {h for h in set(ev) | mcp_hosts if ev.get(h, empty)["processes"] or ev.get(h, empty)["has_listen_data"]
+                   or ev.get(h, empty)["containers"]}
+    asked = set()                                     # CSAM: only for hosts with (possible) MCP servers
+
+    def csam_for(hids):
+        ids = sorted({hosts.get(h, {}).get("asset_id") for h in hids} - asked - {None, ""}, key=int)
+        asked.update(ids)
+        return csam_lookup(ids) if csam_lookup and ids else {}
+    csam = csam_for(mcp_hosts)
+    merged = merge_scanner_records(hosts, csam, ev, d48, agent_hosts, empty, cutoff)
+    mcp_hosts = {merged.get(h, h) for h in mcp_hosts}
+    # services, images, installed software: evidence only - read for the hosts that need it
+    if support_lookup:
+        svc_only = sorted({h for h in agent_hosts if ev.get(h, empty)["listening"]} - mcp_hosts, key=int)
+        sup_pages = support_lookup(sorted((h for h in mcp_hosts if h.isdigit()), key=int), svc_only)
+    else:
+        sup_pages = ev_pages
+    support = mev.collect_support(sup_pages)
+    svc_hosts = {hid for hid, sup in support.items() if mev.service_ports(sup)} - mcp_hosts
+    csam.update(csam_for(mcp_hosts | svc_hosts))      # hosts merged in or found by the service rule
+    for hid in svc_hosts:                             # a running MCP service with a listening port in its name
+        probe = {}
+        ports = ev.get(hid, empty)["listening"] | set(csam.get(hosts.get(hid, {}).get("asset_id"), {})
+                                                      .get("open_ports", ()))
+        mev.service_candidates(probe, support[hid], ports)
+        if probe:
+            mcp_hosts.add(merged.get(hid, hid))
 
     # MCP path per (image, container port), learned from QID 48288 handshakes on ANY host running that image
     image_path = {}
@@ -651,9 +727,13 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
                     c["note"] = (c["note"] + "; " if c["note"] else "") + \
                         f"MCP answered at / in QID 48288 handshake ({(best.get('last_found') or '')[:10]})"
                 if fresh:
+                    if best.get("server"):
+                        c["server"] = best["server"]      # the server's own name (serverInfo), confirmed rows only
                     c.update(confidence="confirmed", source=c["source"] + " + QID 48288")
                     c["last_found"] = max(c["last_found"] or "", best.get("last_found") or "")
                 c["probe_host"] = rhost
+            elif c and best["verdict"] == "auth_required":
+                c["auth_hint"] = c.get("auth_hint") or AUTH_48288
             elif not c and best["verdict"] in verdicts | STRONG_48288 and fresh:
                 hc[port] = dict(port=port, path=rpath if rpath and (rpath != "/" or best["verdict"] in STRONG_48288) else "/mcp",
                                 transport=best.get("transport") or "", server=best.get("server") or "",
@@ -671,6 +751,8 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
                     f"path {hint[0]} from a QID 48288 handshake with image {c['image']} ({hint[1]})"
                 if c["confidence"] == "potential" and not c.get("front") and up(port):
                     c["confidence"] = "likely"
+        mev.service_candidates(hc, support.get(hid), e["listening"] | set(cs.get("open_ports", ())))
+        notes[hid] = notes[hid] + mev.attach_support(hc, support.get(hid))
         for port, c in hc.items():
             if not recent(c.get("last_found"), cutoff):
                 continue
@@ -704,20 +786,21 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
     if scanner_lookup and cands:
         want = {}
         for c in cands:
+            internal = c["exposure"] == "internal" or a.scanner == "INTERNAL"     # the same rule as the scanner choice
+            if a.scanner == "EXTERNAL" or not internal:
+                continue                              # external scans need no appliance: skip the slow scan fetches
             e = ev.get(c["host_id"], empty)
             want[c["host_id"]] = dict(start=e["scanner_scan"].get("start", ""),
                                       addrs=[x for x in (c.get("ip"), c.get("public_ip"), c.get("dns"),
                                                          c.get("public_dns")) if x])
         if any(w["start"] for w in want.values()):
             apps = appliance_list() if appliance_list else []
-        sh = scanner_lookup(want, apps or [])
+        sh = scanner_lookup(want, apps or []) if want else {}
     for c in cands:
         e = ev.get(c["host_id"], empty)
         c.update({k: "" for k in ("scanner_used", "scanner_used_type", "scanner_used_id", "scanner_used_online",
                                   "scan_ref", "scan_title", "scan_launched", "scanner_note")})
         c["last_scanner_scan"] = e["scanner_scan"].get("start", "")
-        c["scan_route_last_hop"] = (e["route"][-1] + (" (private)" if totalai.is_private_host(e["route"][-1])
-                                                      else " (public)")) if e["route"] else ""
         c.update(sh.get(c["host_id"], {}))
 
     # scanner per candidate
@@ -756,10 +839,100 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
         c["endpoints"] = [c["path"]] if c.get("path") and c["path"] != "/" else []
         c["name"] = totalai.default_name(addr, c["port"], c.get("server") or c.get("image", "").split("/")[-1]
                                          .split(":")[0] or (f"mcp-{c['transport']}" if c.get("transport") else ""))
+    for hid, hn in pre_notes.items():                 # hosts with no MCP server left: their notes (loopback, ...)
+        if hid not in notes and hid not in merged and hn:
+            notes[hid] = hn
     for hid, hn in notes.items():
         for n in hn:
             log(f"      note {hosts.get(hid, {}).get('dns') or hid}: {n}")
     return cands, det_rows
+
+
+SUPPORT_ONE_CALL = 300              # up to this many hosts, all supporting QIDs are read in one call (one batch)
+SCANNER_RECORD_WINDOW_DAYS = 30      # without --days: scanner-record data this much older than the agent's is stale
+_AGENT_QIDS = mev.PROCESS_QIDS + mev.CONTAINER_QIDS + mev.LISTEN_QIDS + (mev.MCP_QID,)
+
+
+def _iso_minus(iso, days):
+    try:
+        t = datetime.fromisoformat(iso.replace("Z", "+00:00")) - timedelta(days=days)
+    except ValueError:
+        return ""
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def merge_scanner_records(hosts, csam, ev, d48, agent_hosts, empty, cutoff=None):
+    """An agent host and the network scanner often keep two VM host records for one machine: the agent record (private
+    IP, processes, listeners) and an IP-tracked record of its public address (82023 open ports, web replies, QID 48288
+    network results). Fold each scanner-only record into the agent record with the same public IP / DNS, so the
+    evidence of both is judged together and each MCP server is listed once. -> {scanner host id: agent host id}
+      - every record's own 82023 ports are first paired with its OWN addresses ('reached'): a port an internal scan saw
+        on the private address never counts as reached on the public one
+      - one public-address key per host: CSAM's current public IP / DNS when CSAM has one, else the VM host record's
+        cloud metadata (an old public IP no longer belongs to the host)
+      - the address must be the public address of exactly one host record known in this run (any record with cloud
+        metadata, not only the selected agent hosts), and that record must be an agent host
+      - scanner-record ports and web replies last found before the agent host's evidence window are not used: the
+        --days window, or without --days, more than SCANNER_RECORD_WINDOW_DAYS days before the agent host's newest
+        evidence; a scanner record with nothing newer than that is not merged at all"""
+    for h, d in hosts.items():                        # a record's own address, for its own 82023 ports
+        e = ev.get(h)
+        if e is not None:
+            own = [x.lower() for x in (d.get("ip"), d.get("dns")) if x]
+            e["reached"] = set(e["reached"]) | {(addr, p) for p in e["net_open"] for addr in own}
+
+    def pub_of(h):
+        d = hosts.get(h, {})
+        cs = csam.get(d.get("asset_id"), {})
+        src = cs if (cs.get("public_ip") or cs.get("public_dns")) else d
+        return {x.lower() for x in (src.get("public_ip"), src.get("public_dns")) if x}
+    pub = {}
+    for h in hosts:
+        for x in pub_of(h):
+            pub.setdefault(x, set()).add(h)
+    out, stale = {}, 0
+    for h, d in hosts.items():
+        if h in agent_hosts:
+            continue
+        owners = set().union(*(pub.get((x or "").lower(), set()) for x in (d.get("ip"), d.get("dns")) if x)) - {h}
+        if len(owners) != 1:
+            continue                                  # unknown or ambiguous (shared NAT address): keep it separate
+        a = owners.pop()
+        if a not in agent_hosts:
+            continue                                  # the address belongs to a host with no agent evidence
+        es, ea = ev.get(h, empty), ev.setdefault(a, dict(empty, listening=set(), net_open=set(), reached=set(),
+                                                         last={}, portless=[], listen_owner={}, loopback_procs=[]))
+        newest_agent = max((ea["last"].get(q, "") for q in _AGENT_QIDS), default="")
+        since = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ") if cutoff else \
+            (_iso_minus(newest_agent, SCANNER_RECORD_WINDOW_DAYS) if newest_agent else "")
+        rows48 = [k for k in d48 if k[0] == h]
+        last_net = es["last"].get(mev.NET_OPEN_QIDS[0], "")
+        last_web = max((es["last"].get(q, "") for q in mev.HOST_HEADER_QIDS), default="")
+        last_48 = max((r.get("last_found") or "" for k in rows48 for r in d48[k]), default="")
+        if since and max(last_net, last_web, last_48) < since:
+            stale += 1
+            continue                                  # nothing in the agent's window: keep it separate
+        out[h] = a
+        net_pairs = {(x.lower(), p) for p in es["net_open"] for x in (d.get("ip"), d.get("dns")) if x}
+        if last_net >= since:                         # 82023 ports seen on the scanner record's own address
+            ea["net_open"] = set(ea["net_open"]) | es["net_open"]
+            ea["reached"] = set(ea["reached"]) | net_pairs
+        if last_web >= since:                         # 'Host: <addr>:<port>' in web replies
+            ea["reached"] = set(ea["reached"]) | (es["reached"] - net_pairs)
+        if es["scanner_scan"].get("start", "") > ea["scanner_scan"].get("start", ""):
+            ea["scanner_scan"] = es["scanner_scan"]
+        for q, t in es["last"].items():
+            ea["last"][q] = max(ea["last"].get(q, ""), t)
+        for (dh, port) in rows48:
+            rows = d48.pop((dh, port))
+            d48.setdefault((a, port), []).extend(dict(r, host_id=a) for r in rows)
+        hosts.setdefault(a, {}).setdefault("merged_from", []).append(h)
+    if out:
+        log(f"      {len(out)} scanner-only host record(s) merged into the agent host with the same public address")
+    if stale:
+        log(f"      {stale} scanner-only host record(s) with the public address of an agent host not merged: their data "
+            f"is older than the agent host's evidence window")
+    return out
 
 
 def existing_lookup(have, c):
@@ -856,6 +1029,7 @@ def plan_from_csv(gw, tok, rows):
     dedupe(planned, lambda i, p: f"row {p['csv_row']} ({p['url']})")
     return planned
 
+AUTH_48288 = "QID 48288 auth challenge"
 AUTH_NOTE = ("none - scan runs WITHOUT auth; if this MCP server needs auth, update the auth on the TotalAI "
              "asset and rescan")
 
@@ -865,6 +1039,9 @@ def auth_note(p, auth_type=None):
         return f"{auth_type} set on the asset at create"
     if p.get("auth") and not str(p["auth"]).startswith(("none", "AUTH REQUIRED")):
         return p["auth"]                          # value edited in the plan CSV is kept
+    if p.get("auth_hint"):
+        kind = p["auth_hint"] if p["auth_hint"] == AUTH_48288 else mev.auth_kind(p["auth_hint"])
+        return f"AUTH REQUIRED ({kind}, from the command line or QID 48288) - " + AUTH_NOTE
     hint = " ".join(str(p.get(k) or "") for k in ("note", "evidence", "verdict"))
     if re.search(r"auth_required|OAuth challenge|HTTP 40[13]", hint, re.I):
         return "AUTH REQUIRED (401/OAuth seen) - " + AUTH_NOTE
@@ -1030,6 +1207,9 @@ def build_parser():
     sp.add_argument("--scan-years", type=int, default=1, choices=range(1, 6), metavar="N",
                     help=adv("new API only: read hosts last scanned in the past N years, one 12-month window per "
                              "call (default 1; raised automatically to cover --days)"))
+    sp.add_argument("--wide-host-selection", action="store_true",
+                    help=adv("also read hosts with any AI QID in tool/ai_ig_qids.json (GPU, AI apps, AI libraries), "
+                             "not only hosts with an MCP QID (48288, 5004519, 48301). More hosts, slower"))
     sp.add_argument("--min-confidence", choices=["confirmed", "likely", "potential"], default="likely",
                     help="lowest confidence to plan as create (default likely); lower ones are listed as skip")
     sc = sp.add_mutually_exclusive_group()
@@ -1194,8 +1374,23 @@ def cmd_plan(a, stem):
             n = sum(1 for w in want.values() if w["start"])
             log(f"      which scanner last scanned {n} of {len(want)} MCP host(s) (QID 45038 -> VM scan list)")
             return mev.scanner_history(api, basic, prep._open, want, apps_)
+    support_lookup = None
+    if not a.from_xml:
+        sup_tok = prep.GatewayToken(lambda: mint_jwt(gw, user, pw), tok)
+
+        def support_lookup(ids, svc_ids):
+            if len(ids) + len(svc_ids) <= SUPPORT_ONE_CALL:   # small scope: one call for all (each call has a floor)
+                log(f"      supporting evidence: services, images and installed software for {len(ids) + len(svc_ids)} "
+                    f"host(s) with MCP candidates or listening ports")
+                return fetch_support(a, api, basic, gw, sup_tok, sorted(set(ids) | set(svc_ids), key=int),
+                                     mev.SUPPORT_QIDS, "supporting")
+            log(f"      supporting evidence: services, images and installed software for {len(ids)} host(s) with MCP "
+                f"candidates, services only for {len(svc_ids)} other host(s) with listening ports")
+            return fetch_support(a, api, basic, gw, sup_tok, ids, mev.SUPPORT_QIDS, "supporting") + \
+                fetch_support(a, api, basic, gw, sup_tok, svc_ids, mev.SERVICE_QIDS, "supporting-services")
     log("[4/6] classify")
-    cands, det_rows = build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list, scanner_lookup)
+    cands, det_rows = build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list, scanner_lookup,
+                            support_lookup)
     if a.save_xml:
         save(os.path.join(a.save_xml, "detections_48288.csv"), det_rows)
     if not cands:
@@ -1347,7 +1542,7 @@ def cmd_check(a, stem=None):
                    300)
     if ok:
         report("OK", "VMDR host detections", "readable - " + ("hosts with QID 48288 found" if b"<HOST>" in r else
-                                                               "no host has QID 48288 yet (AI/MCP IG QIDs still used)"))
+                                                               "no host has QID 48288 yet (5004519 / 48301 still used)"))
     else:
         report("FAIL", "VMDR host detections", r, "the user needs VMDR API access (plan reads host detections)")
 

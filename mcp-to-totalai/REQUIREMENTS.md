@@ -47,7 +47,7 @@ It needs access to:
 
 | Module | Used for | Used by | If missing |
 |---|---|---|---|
-| **VMDR**: host detections | Finds MCP servers (QID 48288 and AI / MCP information-gathering QIDs, with results) | plan | Required |
+| **VMDR**: host detections | Finds MCP servers (QID 48288, the MCP host QIDs 5004519 / 48301 and the evidence QIDs, with results) | plan | Required |
 | **VMDR**: scan list | Which scanner last scanned each host | plan | Optional: scanners are matched by subnet / cloud account instead |
 | **VMDR**: scanner appliances | Appliance subnets and cloud accounts, to match private hosts | plan | Optional: matched by TotalAI appliance IP only |
 | **CSAM** (Asset Inventory) | Open ports, cloud instance state (stopped / terminated), public IPs | plan | Required (troubleshooting option `plan --no-csam` skips it, with less accurate results) |
@@ -86,7 +86,9 @@ Notes:
 
 - **QID 48288 "MCP Server Detected"**, from a VM network scan that reaches the MCP port, and / or
 - **Cloud Agent** (or authenticated scan) data: running processes, Docker containers and listening ports, which the
-  AI / MCP information-gathering QIDs report.
+  information-gathering QIDs report, on hosts with QID 48288, 5004519 (MCP SDK) or 48301 (MCP Inspector). Services,
+  container images and installed software (QIDs 45460, 90065, 48207, 993308) are used as supporting evidence when
+  present; they are not required.
 
 Hosts with neither are not found. Scan them with VMDR (or install the Cloud Agent) first.
 

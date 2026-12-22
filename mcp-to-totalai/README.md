@@ -1,7 +1,8 @@
 # mcp-to-totalai: scan your MCP servers with Qualys TotalAI
 
 This tool finds MCP (Model Context Protocol) servers in your Qualys VMDR data, onboards them as TotalAI MCP assets
-and launches TotalAI scans against them.
+and launches TotalAI scans against them. It is an interim bridge until the Qualys platform supports MCP servers
+natively, so it is kept small: it reads only the QIDs that help find MCP servers or describe them.
 
 ```
 check  ──►  plan  ──►  review the CSV (optional)  ──►  apply  ──►  status
@@ -116,19 +117,37 @@ This writes `out/mcp-<date-time>.csv`, one row per MCP server, and prints a summ
 | `--vm-api` | `auto` (default), `new` or `classic`: which VMDR host detection API to read. See [VMDR detection API](#vmdr-detection-api) |
 | `--scan-years N` | New API only: read hosts last scanned in the past N years (default 1, up to 5) |
 | `--days N` | Only detections found in the last N days, filtered by Qualys (default 30; `0` = all) |
+| `--wide-host-selection` | Also read hosts with any AI QID in `tool/ai_ig_qids.json`, not only hosts with an MCP QID. More hosts, slower; use it if an MCP host has none of 48288 / 5004519 / 48301 |
 
 What `plan` does:
 
-1. **Finds hosts.** These are hosts with QID 48288 (MCP Server Detected) or any AI / MCP information-gathering QID.
-2. **Collects evidence** for those hosts:
-   - running processes, Docker containers (image and published ports), listening ports and open TCP services;
+1. **Finds hosts.** These are hosts with an MCP QID: 48288 (MCP Server Detected), 5004519 (MCP SDK Detected) or
+   48301 (MCP Inspector Detected). `--wide-host-selection` also reads hosts with any AI QID (GPU, AI apps, AI
+   libraries) in `tool/ai_ig_qids.json`.
+2. **Collects evidence** for those hosts (see [QIDs plan reads](#qids-plan-reads)):
+   - running processes, including the MCP processes the Cloud Agent lists in QID 48288, Docker containers (image and
+     published ports), listening ports and open TCP services;
+   - supporting evidence, in a second call only for the hosts that need it: services (systemd units, Windows
+     services), container images and installed software for hosts with an MCP server candidate, and the service lists
+     only for the other hosts with listening ports (up to 300 hosts in all, one call reads everything for them);
    - CSAM open ports and cloud instance state;
-   - which scanner last scanned the host.
+   - for private MCP servers, which scanner last scanned the host.
+
+   When the network scanner keeps a separate host record for a machine's public address, that record is joined to
+   the agent's host record with the same public IP or DNS name, so each MCP server is listed once. See
+   [Good to know](#good-to-know) for the rules.
 3. **Rates each MCP server.**
    - **Confidence:**
      - `confirmed`: an MCP handshake (QID 48288) in the last 30 days.
-     - `likely`: an MCP process or container, the port is up and the path is known.
-     - `potential`: weaker evidence.
+     - `likely`: an MCP process or container, the port is up and the path is known (from the command line, or the
+       fixed default of a bridge such as supergateway or mcp-proxy).
+     - `potential`: weaker evidence, for example the path is not known, `mcp` appears only in a folder name or a
+       flag value of the command (an MCP-named install folder can hold other programs too), or the only MCP sign is
+       a `--transport` flag with no MCP name in the command (unless QID 48288 flagged the process).
+     - Supporting evidence never changes the confidence: it is listed in the `supporting` column. Images and
+       installed software never add a server. The one service rule: a running service whose own name is MCP-named
+       and holds a port the agent sees listening (for example `mcp-8123.service`), with no other evidence for that
+       port, is listed as `potential` (the path is not known).
    - **Exposure:**
      - `external`: reached on a public address.
      - `external-unverified`: has a public address, but the port was not reached from outside.
@@ -146,6 +165,24 @@ Out of scope:
   Qualys filters them, so older detections are not downloaded at all. The one exception: QID 48288 at any date, and
   the containers of the hosts that have it, are read for MCP paths only (which path a container image serves). A
   server is `confirmed` only by a QID 48288 found within the window.
+
+### QIDs plan reads
+
+Only the first step selects hosts, and it reads host IDs only. Everything else is read just for the hosts it
+selected, so the evidence QIDs add no subscription-wide read. The supporting-evidence QIDs are read in a second call,
+only for hosts with an MCP server candidate (the service lists also for hosts with listening ports). Each QID below
+either finds MCP servers or sets a column of the plan; QIDs that only repeated what another QID already gives are
+not read.
+
+| Use | QIDs |
+|---|---|
+| Select hosts (step 1, host IDs only) | 48288 MCP Server Detected, 5004519 MCP SDK Detected, 48301 MCP Inspector Detected. With `--wide-host-selection`: also the AI QIDs in `tool/ai_ig_qids.json` |
+| MCP handshake, and MCP processes seen by the agent | 48288 (with a port: network handshake; without a port: the agent's process lines) |
+| Processes | 45517 (Windows), 45551, 45565 (Linux), 45594 (macOS) |
+| Docker containers | 45367 |
+| Listening ports | 45472 (Windows), 45388 (Linux) |
+| Network scan | 82023 open TCP services (exposure); 48118 address the scanner reached (exposure); 45038 scan time (which scanner last scanned the host) |
+| Supporting evidence only | 45460 systemd units, 90065 Windows services (both also feed the service rule), 48207 container images, 993308 installed software |
 
 ### 4. Review the CSV (optional)
 
@@ -230,24 +267,51 @@ Each `plan` writes a new CSV, so earlier runs are kept.
 
 - **No secrets in the output.** Command lines in the `evidence` column and the run log are redacted: API keys,
   tokens, passwords, `user:pass@` in URLs and Bearer values become `<redacted>`, and environment variables are left out.
+  The process lines in QID 48288 carry each process's environment after its command: that part is cut off and never
+  kept. Only a listen port may be read from it (`PORT=`, `MCP_PORT=`).
+- **Supporting evidence** (`supporting` column): a service whose name holds the server's port or appears in its
+  command (`runs as a service: ...`), a Docker image or an installed package named in its command or image, and on
+  `potential` process rows the MCP libraries installed on the host. A server with no name takes the name of a service
+  that names its port. Windows' own `McpManagementService`, `mcp` inside another word, and `MCP` only in a service
+  description do not count. MCP services, images and server packages that match no server are listed in the run log.
 - **What counts as confirmed.** A QID 48288 reply that only MCP servers give: an initialize result, the SSE
   `endpoint` event, an MCP SDK error message or an `Mcp-Session-Id` header. Pages that merely mention MCP, echo the
   request, or answer with a generic 401 / JSON-RPC error do not count.
-- **MCP auth.** Scans run without MCP auth unless `apply --auth-type` is used. The `auth` column flags servers where
-  a 401 or OAuth challenge was seen. For those, set the auth on the TotalAI asset in the UI and rescan.
+- **MCP auth.** Scans run without MCP auth unless `apply --auth-type` is used. The `auth` column says
+  `AUTH REQUIRED (<kind>)` when the command line asks for auth (`--auth bearer`, `--apiKey`, `--oauth...`, ...) or a
+  401 / OAuth challenge was seen. The kind is one of bearer, basic, oauth, api-key, jwt, mtls, digest, cookie, sigv4,
+  sso, token or unknown; a value from the command line is never shown. For those, set the auth on the TotalAI asset
+  in the UI and rescan.
 - **Internal scanner IDs.** TotalAI uses its own appliance IDs. The ID shown in the VMDR appliance list does not work.
   Use the appliance name, or the ID from `_appliances.csv`.
-- **Scanner history** looks back about 90 days (the VMDR scan list). For older scans the `scanner_note` column says
-  so, and the appliance is matched by subnet or cloud account instead.
+- **Scanner history** is looked up only for MCP servers scanned with an internal appliance, and looks back about
+  90 days (the VMDR scan list). For older scans the `scanner_note` column says so, and the appliance is matched by
+  subnet or cloud account instead.
+- **Loopback.** A process bound to a loopback address (`127.0.0.0/8`, `::1` in any spelling, `localhost`, also
+  written with a `:port`, from `--host`, `--bind`, `--listen` or `--addr`), or whose port the agent sees listening on
+  loopback only, is not scannable: it is left out and the run log has a note for it.
+- **Scanner host records.** The network scanner may keep its own host record for a machine's public address. It is
+  joined to the agent's host record only when:
+  - the address is the agent host's current public IP or DNS name: CSAM's, or the host record's cloud metadata when
+    CSAM has none (an address the machine had before does not count);
+  - exactly one host record in the run has that public address, and it has agent evidence (a shared NAT address is
+    never joined);
+  - the scanner record has data from the agent's evidence window: the `--days` window, or with `--days 0`, no more
+    than 30 days older than the agent host's newest process / container / listening-port evidence. Older open ports
+    and web replies on the scanner record are not used.
+
+  Ports the scanner saw on one address count as reached only on that address: a port seen by an internal scan of the
+  private address never makes a row `external`.
+- **Long command lines** are cut to 4 KB before they are read.
 - **`NO_HOST_ALIVE`** on an internal scan means that appliance cannot reach the host. Check routing and firewall /
   security groups, or choose another appliance or tag, set `action` to `rescan` and apply again.
 - **Run time.** `plan` uses the new VMDR host detection API when your subscription has it, which is several times
   faster: see [VMDR detection API](#vmdr-detection-api). With the classic API, each VMDR detection call reads every host in its scope before it answers, however few hosts match:
   a minute or more on any subscription, and hours on one with hundreds of thousands of hosts. So `plan` reads the
-  whole subscription only once, for host IDs only (hosts with QID 48288 or another AI/MCP QID), and then reads the
+  whole subscription only once, for host IDs only (hosts with an MCP QID), and then reads the
   QID 48288 results and the evidence for just those hosts, one call per 300 hosts. On a very large subscription,
-  narrow even that first call with `--tags`: for example a dynamic tag with a "Vuln (QID) Exist" rule for QID 48288
-  and the AI QIDs, or one tag per business unit or cloud account. Try it on a few hosts first with `--ips` / `--ids`.
+  narrow even that first call with `--tags`: for example a dynamic tag with a "Vuln (QID) Exist" rule for QIDs
+  48288, 5004519 and 48301, or one tag per business unit or cloud account. Try it on a few hosts first with `--ips` / `--ids`.
 - **Timeouts.** One VMDR request may take up to 900 seconds (`QUALYS_API_TIMEOUT` to change it). A page that times
   out is asked for again with half as many hosts (pages are otherwise up to 500 hosts, 300 in the evidence step).
 - **A failed evidence batch** no longer stops `plan`: the other batches are read, the CSV is written, and `plan`
@@ -330,5 +394,5 @@ For support, send the `_run.log` file (it starts with the tool version). It has 
 
 Yash Jhunjhunwala (Lead SME, Cloud Security)
 Project: mcp-to-totalai
-Last updated: 21 December 2026
+Last updated: December 2026
 

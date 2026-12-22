@@ -578,6 +578,22 @@ def classify_probe(r, ip, port, ssl):
         ("JSON-RPC error" if re.search(r'"jsonrpc"', resp) else "non-MCP reply")
     return dict(verdict="weak", url=url, evidence=f"{kind}: {first_resp}")
 
+def agent_name(cmd):
+    """An MCP-named word of an agent process line: an @modelcontextprotocol package, mcp-x / mcp_x, an MCP-named
+    'module:app', or x-mcp / x_mcp. Walks over words (no backtracking on long command lines)."""
+    m = re.search(r"@modelcontextprotocol/[\w.-]+|\bmcp[-_][\w.-]+", cmd, re.I)
+    if m:
+        return m.group()
+    m = next((x for x in mev._APP.finditer(cmd) if "mcp" in x.group(1).lower()), None)
+    if m:
+        return m.group()
+    for run in re.findall(r"[\w-]+", cmd):
+        run = run.lstrip("-")
+        if re.search(r"(?<=.)[-_]mcp\b", run, re.I):
+            return run
+    return ""
+
+
 def classify_agent(r, ip):
     """Agent process list -> one result per distinct listening port (or one stdio row)."""
     by_port, stdio = {}, []
@@ -588,10 +604,9 @@ def classify_agent(r, ip):
         # Qualys flagged this line. Drop it only when it is positively not a server (GitLab Runner, log tee, an
         # mcp-named file) or when 'mcp' was only in the environment.
         if mev.NOT_SERVER.search(cmd) or not re.search(r"mcp|modelcontextprotocol|--transport|--outputTransport",
-                                                       mev.MCP_FILE_ONLY.sub(" ", cmd), re.I):
+                                                       mev.drop_mcp_files(cmd), re.I):
             continue
-        name = re.search(r"(@modelcontextprotocol/[\w.-]+|\bmcp[-_][\w.-]+|\b[\w-]*mcp[\w-]*:app|\b[\w-]+[-_]mcp\b[\w-]*)", cmd, re.I)
-        name = name.group(1) if name else ""
+        name = agent_name(cmd)
         port = re.search(r"--port[ =](\d+)", cmd)
         if not port:
             if name: stdio.append(name)
@@ -613,7 +628,7 @@ def classify_agent(r, ip):
         e["base"] = e["base"] or base
     out = []
     for p, e in sorted(by_port.items(), key=lambda kv: int(kv[0])):
-        local = e["bind"] in ("127.0.0.1", "localhost", "::1")
+        local = mev.is_loopback(e["bind"])
         server = ", ".join(sorted(e["names"]))
         out.append(dict(
             verdict="local_only" if local else "likely_agent", port=p, transport=e["transport"],
@@ -643,7 +658,9 @@ def classify_sdk(r):
     return dict(verdict="sdk_only", transport="", url="", server=", ".join(sorted(owners)[:6]),
                 evidence=("SDK: " + ", ".join(sorted(sdks)[:4])) if sdks else r.strip()[:160])
 
-def parse(pages):
+def parse(pages, qids=None):
+    """VM detection XML pages -> classified rows; qids: only these QIDs (others are skipped before any parsing)."""
+    want = {int(q) for q in qids} if qids else None
     rows = []
     for body in pages:
         for h in ET.fromstring(body).iter("HOST"):
@@ -653,6 +670,8 @@ def parse(pages):
             for d in h.iter("DETECTION"):
                 dt = lambda tag: (d.findtext(tag) or "").strip()
                 qid = int(dt("QID") or 0)
+                if want is not None and qid not in want:
+                    continue
                 r = html.unescape(d.findtext("RESULTS") or "")
                 port = dt("PORT") if dt("PORT") not in ("", "0") else ""
                 first = r.splitlines()[0].strip() if r else ""
