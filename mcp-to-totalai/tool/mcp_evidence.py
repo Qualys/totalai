@@ -7,6 +7,10 @@ Sources (all VM host detection API, IG QIDs, one call per host batch):
   listening    45472 Windows netstat (LISTENING), 45388 / 45374 Linux listening TCP sockets
   network      82023 Open TCP Services (scanner saw the port open), and the address the scanner used,
                from "Host: <addr>:<port>" in 12230 / 13910 / 48118 / 45266 / 86565 web replies
+  agent 48288  QID 48288 without a port: the 'ps auxwwe' lines of the processes the agent flagged as MCP servers,
+               read like the process lists (the environment part is cut off and never kept)
+  supporting   45460 systemd units / 90065 Windows services, 48207 / 123782 Docker images, 993308 installed
+               software: evidence only, never a server on their own (column 'supporting')
 plus, optionally, CSAM (openPortListData, cloudProvider instance state / public IP) and the
 scanner appliance list (VM API /api/3.0/fo/appliance/) to pick a scanner for internal assets.
 
@@ -22,7 +26,7 @@ Exposure:
   external-unverified  public address, but no scan has reached this port on it (may be firewalled)
   internal             private address only
 """
-import html, ipaddress, json, logging, re, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+import csv, html, ipaddress, json, logging, re, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 
 PROCESS_QIDS = ("45517", "45551", "45565", "45594")
@@ -31,8 +35,14 @@ LISTEN_QIDS = ("45472", "45388", "45374")
 NET_OPEN_QIDS = ("82023",)
 HOST_HEADER_QIDS = ("12230", "13910", "48118", "45266", "86565")
 SCAN_TIME_QID, ROUTE_QID = "45038", "45006"          # Host Scan Time - Scanner, Traceroute
+MCP_QID = "48288"                                    # without a port: the agent's 'ps auxwwe' lines of MCP processes
+SERVICE_QIDS = ("45460", "90065")                    # systemd units (Linux), Windows services
+IMAGE_QIDS = ("48207", "123782")                     # Docker images on the host, running or not
+SOFTWARE_QIDS = ("993308",)                          # installed software found by software composition analysis
+SUPPORT_QIDS = SERVICE_QIDS + IMAGE_QIDS + SOFTWARE_QIDS
+# read for the hosts step 1 selected (never used to select hosts: that is the AI QID list, ai_ig_qids.json)
 EVIDENCE_QIDS = ",".join(PROCESS_QIDS + CONTAINER_QIDS + LISTEN_QIDS + NET_OPEN_QIDS + HOST_HEADER_QIDS +
-                         (SCAN_TIME_QID, ROUTE_QID))
+                         (SCAN_TIME_QID, ROUTE_QID) + SUPPORT_QIDS)
 RANK = {"confirmed": 3, "likely": 2, "potential": 1, "": 0}
 MAX_PAGES = 10000                                    # hard stop for scroll paging
 warn = lambda msg: logging.getLogger("mcp_detect_to_scan").warning(msg)
@@ -79,10 +89,27 @@ def redact(text):
     return text
 
 
+def split_env(cmd):
+    """'command args VAR=value VAR=value ...' ('ps e' output) -> (command, environment). The environment starts at the
+    first VAR=value word that is not the value of -e / --env (docker run -e A=b) and not a leading 'env A=b' argument;
+    everything after it is environment, also the words of a value that has spaces."""
+    words = list(re.finditer(r"\S+", cmd or ""))
+    lead = bool(words) and re.split(r"[\\/]", words[0].group())[-1] == "env"
+    for i, w in enumerate(words):
+        if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w.group()):
+            if i:
+                lead = False
+            continue
+        if lead or i == 0 or words[i - 1].group() in ("-e", "--env", "--build-arg", "--set-env"):
+            continue
+        return cmd[:w.start()].rstrip(), cmd[w.start():]
+    return cmd or "", ""
+
+
 def command_of(line):
-    """A ps-style process line -> the command and its arguments (ps columns and trailing VAR=value env removed).
+    """A ps-style process line -> the command and its arguments (ps columns and the trailing environment removed).
     NOT redacted: ports and names are read from it; redact() before writing it anywhere."""
-    return ENV_PAIR.sub("", PS_PREFIX.sub("", line)).strip()
+    return ENV_PAIR.sub("", split_env(PS_PREFIX.sub("", line))[0]).strip()
 
 
 def command_only(line):
@@ -124,6 +151,14 @@ def _ident(tok):
     return re.split(r"[\\/]", tok)[-1]
 
 
+def run_image(args):
+    """The image of 'docker run <args>': the first repo/name word, or an MCP-named one when there are several (a
+    User-Agent value such as 'AppleWebKit/537.36' in an -e argument is not the image)."""
+    imgs = [t for t in args.split() if not t.startswith("-") and "=" not in t and
+            re.fullmatch(r"[\w.-]+(?::\d+)?/[\w./-]+(?::[\w.-]+|@sha256:\w+)?", t)]
+    return next((t for t in imgs if re.search(r"mcp", t, re.I)), imgs[0] if imgs else "")
+
+
 def identity(cmd, depth=0):
     """Names the command line runs as: program, script, module (-m), jar (-jar), npx / uvx package, docker image,
     and the child of an MCP bridge. Folders and flag values are NOT identities."""
@@ -152,8 +187,7 @@ def identity(cmd, depth=0):
         ids.append(m.group(1))                                  # the name the server is started under
     m = re.search(r"\b(?:docker|podman)(?:\.exe)?\s+run\s+(.*)", cmd)
     if m:
-        img = next((t for t in m.group(1).split() if not t.startswith("-") and "=" not in t and
-                    re.fullmatch(r"[\w.-]+(?::\d+)?/[\w./-]+(?::[\w.-]+|@sha256:\w+)?", t)), "")
+        img = run_image(m.group(1))
         if img:
             ids.append(img)
     for t in toks:
@@ -278,8 +312,7 @@ def mcp_name(cmd):
         return m.group(1)
     m = re.search(r"\bdocker(?:\.exe)?\s+run\s+(.*)", cmd)
     if m:
-        img = next((t for t in m.group(1).split() if not t.startswith("-") and "=" not in t and
-                    re.fullmatch(r"[\w.-]+(?::\d+)?/[\w./-]+(?::[\w.-]+|@sha256:\w+)?", t)), "")
+        img = run_image(m.group(1))
         if img:
             return re.sub(r"[:@].*$", "", img.rsplit("/", 1)[-1])
     m = re.search(r"(?:\bnpx(?:\.cmd)?(?:\s+-y|\s+--yes)?|\bnpm\s+exec|\buvx|\bpipx\s+run)\s+(@?[\w.-]+(?:/[\w.-]+)?)", cmd)
@@ -552,7 +585,10 @@ def collect(pages):
                                         route=[], portless=[], listen_owner={}))
             for d in h.iter("DETECTION"):
                 q, t, last = d.findtext("QID"), _txt(d), (d.findtext("LAST_FOUND_DATETIME") or "").strip()
-                if q in PROCESS_QIDS:
+                agent48 = q == MCP_QID and (d.findtext("PORT") or "").strip() in ("", "0")
+                if q in PROCESS_QIDS or agent48:
+                    if agent48:                                         # Qualys flagged these processes as MCP
+                        t = "\n".join(l for l in t.splitlines() if l.strip() and l.strip() != "MCP Server detected")
                     procs = parse_processes(t)
                     for p in procs.pop("portless", []):
                         e["portless"].append(dict(p, qid=q, last=last))
@@ -677,6 +713,191 @@ def exposure(host, port, reached):
     if not pub:
         return "internal"
     return "external" if any((a, port) in reached for a in pub) else "external-unverified"
+
+
+# ---------------------------------------------------------------- supporting evidence
+# Services, Docker images and installed software never make an MCP server on their own (they carry no port and no
+# listener). They support a server found by the evidence above, and may give it a name.
+_MCP_WORDS = {"mcp", "fastmcp", "mcpserver", "supergateway", "modelcontextprotocol"}
+_FILLER = {"mcp", "server", "servers", "service", "svc", "the", "for", "and", "via", "fastmcp", "modelcontextprotocol",
+           "latest", "app", "daemon"}
+WINDOWS_BUILTIN_SERVICES = {"mcpmanagementservice"}      # part of Windows itself, not an MCP server
+_DESC_MCP = re.compile(r"\bModel Context Protocol\b|\bMCP[- ](?:server|gateway|proxy|bridge)\b", re.I)
+
+
+def mcp_words(s):
+    """'McpFetchService' / 'github-mcp-server' / '@modelcontextprotocol/server-x' -> lower-case words. 'numcpus' stays
+    one word, so 'mcp' inside another word never counts."""
+    return re.findall(r"[a-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", s or "").lower())
+
+
+def mcp_named(s):
+    return bool(_MCP_WORDS & set(mcp_words(s)))
+
+
+def parse_services(text):
+    """45460 ('"unit.service","description","loaded/active/running"') or 90065 ('Name Status Description', the status
+    may be empty) -> [dict(name, desc, state)]"""
+    out = []
+    for l in (text or "").splitlines():
+        l = l.strip()
+        if not l or l.lower().startswith("name status description"):
+            continue
+        if l.startswith('"'):
+            f = next(csv.reader([l]), [])
+            if len(f) < 3:
+                continue
+            if f[0].strip() in ("\u25cf", "*"):              # failed unit: "\u25cf","failed <description>","<unit>/..."
+                unit, _, state = f[2].partition("/")
+                out.append(dict(name=unit.strip(), desc=re.sub(r"^failed\s+", "", f[1]).strip(), state=state))
+            else:
+                out.append(dict(name=f[0].strip(), desc=f[1].strip(), state=f[2].strip()))
+            continue
+        m = re.match(r"(.+?)(?: (started|stopped|running|paused|start_pending|stop_pending) |\s{2,})(.*)$", l)
+        if m:
+            out.append(dict(name=m.group(1).strip(), desc=m.group(3).strip(), state=m.group(2) or ""))
+    return out
+
+
+def is_mcp_service(s):
+    """The unit / service name is MCP-named, or the description says Model Context Protocol / MCP server. A bare 'MCP'
+    in the description alone does not count (another product may use the letters)."""
+    name = re.sub(r"\.service$", "", s.get("name") or "", flags=re.I)
+    if name.lower() in WINDOWS_BUILTIN_SERVICES:
+        return False
+    return mcp_named(name) or bool(_DESC_MCP.search(s.get("desc") or ""))
+
+
+def parse_images(text):
+    """48207 / 123782 ('REPOSITORY_-_TAG_-_...') -> [dict(repo, tag)]"""
+    lines = [l for l in (text or "").splitlines() if l.strip()]
+    if not lines or "_-_" not in lines[0]:
+        return []
+    hdr = [h.strip().upper() for h in lines[0].split("_-_")]
+    if "REPOSITORY" not in hdr:
+        return []
+    ir, it = hdr.index("REPOSITORY"), hdr.index("TAG") if "TAG" in hdr else None
+    out = []
+    for l in lines[1:]:
+        f = l.split("_-_")
+        repo = f[ir].strip() if ir < len(f) else ""
+        tag = f[it].strip() if it is not None and it < len(f) else ""
+        if repo and repo != "<none>":
+            out.append(dict(repo=repo, tag="" if tag == "<none>" else tag))
+    return out
+
+
+def parse_software(text):
+    """993308 (SoftwareName, SoftwareVersion, TechnologyName, tab-separated) -> [dict(name, version, tech)]"""
+    out = []
+    for l in (text or "").splitlines():
+        f = [x.strip() for x in l.split("\t")]
+        if len(f) < 2 or not f[0] or f[0] == "SoftwareName":
+            continue
+        out.append(dict(name=f[0], version=f[1], tech=f[2] if len(f) > 2 else ""))
+    return out
+
+
+_SDK_PKG = re.compile(r"mcp|mcp-types|mcp-core|mcp-sdk|fastmcp(?:-slim)?|mcp-go|go-sdk|rmcp|sdk|core|node|client|server|"
+                      r"express|hono|[\w.-]*-sdk|[\w.-]*instrumentation[\w.-]*|[\w.-]*adapters?|[\w.-]*-client", re.I)
+
+
+def software_kind(name):
+    """'server' (an MCP server package), 'bridge' (stdio-to-HTTP bridge), 'sdk' (an MCP library) or '' (not MCP)."""
+    if not mcp_named(name):
+        return ""
+    last = re.split(r"[/:]", name.lower())[-1]
+    if last in ("supergateway", "mcp-proxy"):
+        return "bridge"
+    if last == "mcp" and name.startswith("@") and not name.lower().startswith("@modelcontextprotocol/"):
+        return "server"                                   # '@vendor/mcp' npm packages are servers
+    return "sdk" if _SDK_PKG.fullmatch(last) else "server"
+
+
+def collect_support(pages):
+    """Supporting-evidence XML pages -> {host_id: dict(services=[...], images=[...], software=[...])}, MCP items only."""
+    out = {}
+    for body in pages:
+        for h in ET.fromstring(body).iter("HOST"):
+            e = out.setdefault((h.findtext("ID") or "").strip(), dict(services=[], images=[], software=[]))
+            for d in h.iter("DETECTION"):
+                q, t = d.findtext("QID"), _txt(d)
+                if q in SERVICE_QIDS:
+                    e["services"] += [dict(x, qid=q) for x in parse_services(t) if is_mcp_service(x)
+                                      and x not in e["services"]]
+                elif q in IMAGE_QIDS:
+                    e["images"] += [x for x in parse_images(t) if mcp_named(x["repo"]) and x not in e["images"]]
+                elif q in SOFTWARE_QIDS:
+                    e["software"] += [dict(x, kind=software_kind(x["name"])) for x in parse_software(t)
+                                      if software_kind(x["name"]) and dict(x, kind=software_kind(x["name"]))
+                                      not in e["software"]]
+    return {k: v for k, v in out.items() if any(v.values())}
+
+
+def _core(name):
+    """'@modelcontextprotocol/server-memory@1' -> 'memory', 'mcp/neo4j:latest' -> 'neo4j', 'github-mcp.service' ->
+    'github': the words that tell one MCP server from another."""
+    n = re.sub(r"\.service$", "", re.sub(r"(?<=.)[:@][\w.-]*$", "", (name or "").strip()), flags=re.I)
+    return "-".join(w for w in mcp_words(n.split("/")[-1]) if w not in _FILLER and not w.isdigit())
+
+
+def _mentions(text, name):
+    """name (lower case, no tag / version) appears in text as a whole word."""
+    n = re.sub(r"(?<=.)[:@][\w.-]*$", "", (name or "").lower())
+    return len(n) >= 4 and bool(re.search(r"(?<![\w.@-])" + re.escape(n) + r"(?![\w-])", text))
+
+
+def attach_support(hc, sup):
+    """Add services, images and packages of one host to its MCP candidates as supporting evidence (column
+    'supporting'): a service whose name has the candidate's port in it or appears in its command, an image or a
+    package named in its command or image. MCP libraries (SDKs) are listed on potential process rows only. Confidence
+    does not change. A candidate with no server name takes the name of a service that names its port.
+    -> notes for MCP items that support no candidate."""
+    if not sup:
+        return []
+    used = set()
+    for port, c in hc.items():
+        text = " ".join(str(c.get(k) or "") for k in ("evidence", "image", "server")).lower()
+        items = []
+        for s in sup.get("services", []):
+            unit = re.sub(r"\.service$", "", s["name"], flags=re.I)
+            by_port = port in re.findall(r"\d+", unit)
+            if by_port or _mentions(text, unit):
+                kind = "systemd unit" if s["qid"] == "45460" else "Windows service"
+                items.append(f"runs as a service: {kind} {s['name']}" + (f" ({s['state']})" if s["state"] else ""))
+                used.add(("service", s["name"]))
+                if by_port and not c.get("server") and _core(unit):
+                    c["server"] = unit
+                    c["note"] = "; ".join(x for x in (c.get("note"), f"name from service {s['name']}") if x)
+        for i in sup.get("images", []):
+            img = i["repo"] + (f":{i['tag']}" if i["tag"] else "")
+            if _mentions(text, i["repo"]):
+                items.append(f"image {img} on the host")
+                used.add(("image", i["repo"]))
+        sdks = {}
+        for p in sup.get("software", []):
+            if p["kind"] == "sdk":
+                sdks.setdefault(p["name"], []).append(p)
+                continue
+            if _mentions(text, p["name"]):
+                items.append(f"{'bridge' if p['kind'] == 'bridge' else 'package'} {p['name']} {p['version']}"
+                             + (f" ({p['tech']})" if p["tech"] else ""))
+                used.add(("software", p["name"]))
+        if sdks and str(c.get("source", "")).startswith("process") and c.get("confidence") == "potential":
+            libs = [f"{n} {v[0]['version']}" if len(v) == 1 else f"{n} ({len(v)} versions)"
+                    for n, v in sorted(sdks.items())]
+            items.append("MCP libraries on the host: " + ", ".join(libs[:3]) + (" ..." if len(libs) > 3 else ""))
+        if items:
+            c["supporting"] = redact("; ".join(dict.fromkeys(items)))[:400]
+    notes = []
+    for kind, tag, label, key in (("services", "service", "service", "name"), ("images", "image", "image", "repo"),
+                                  ("software", "software", "server package", "name")):
+        left = sorted({x[key] for x in sup.get(kind, []) if (tag, x[key]) not in used
+                       and x.get("kind", "server") == "server"})
+        if left:
+            notes.append(f"MCP {label}(s) with no MCP server found listening: {', '.join(left[:5])}"
+                         + (f" (+{len(left) - 5} more)" if len(left) > 5 else ""))
+    return notes
 
 
 # ---------------------------------------------------------------- CSAM

@@ -127,7 +127,7 @@ def setup_logging(prefix):
 COLS = ["result", "action", "name", "url", "endpoints", "scanner_type", "scanner_appliance_name",
         "scanner_appliance_id", "scanner_tags", "confidence", "exposure", "warning", "auth",
         "totalai_asset_id", "totalai_scan_id", "scan_status", "scan_date", "totalai_scanner", "error",
-        "scanner_match", "source", "server", "note", "evidence", "host_id", "qualys_asset_id", "ip", "dns",
+        "scanner_match", "source", "server", "note", "evidence", "supporting", "host_id", "qualys_asset_id", "ip", "dns",
         "public_ip", "public_dns", "os", "cloud", "account", "region", "instance_id", "instance_state",
         "agent_last_checked_in", "agent_last_activity", "inventory_last_updated", "last_vm_scan",
         "asset_last_modified", "port_last_seen_csam", "port_listening", "port_open_by_scan", "last_found",
@@ -607,6 +607,7 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
     csam = csam_lookup(sorted(x for x in lookup_ids if x)) if csam_lookup else {}
     merged = merge_scanner_records(hosts, csam, ev, d48, agent_hosts, empty)
     mcp_hosts = {merged.get(h, h) for h in mcp_hosts}
+    support = mev.collect_support(ev_pages)           # services, images, installed software: evidence only
     for hid, e in ev.items():                       # 82023: the scanner reached these ports on this address
         e["reached"] |= {(a.lower(), p) for p in e["net_open"] for a in e.get("scan_addrs", ())}
 
@@ -683,6 +684,7 @@ def build(a, det_pages, ev_pages, verdicts, cutoff, csam_lookup, appliance_list,
                     f"path {hint[0]} from a QID 48288 handshake with image {c['image']} ({hint[1]})"
                 if c["confidence"] == "potential" and not c.get("front") and up(port):
                     c["confidence"] = "likely"
+        notes[hid] = notes[hid] + mev.attach_support(hc, support.get(hid))
         for port, c in hc.items():
             if not recent(c.get("last_found"), cutoff):
                 continue

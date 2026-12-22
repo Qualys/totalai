@@ -799,5 +799,169 @@ class MergeScannerRecord(unittest.TestCase):
         self.assertEqual(m.merge_scanner_records(hosts, {}, ev, {}, {"1", "3"}, empty), {})
 
 
+
+# ---------------------------------------------------------------- QID 48288 agent lines, services, images, software
+def host_xml(*detections, hid="7", ip="10.0.0.5"):
+    """One VM detection XML page: detections are (qid, results) or (qid, results, port)."""
+    from xml.sax.saxutils import escape
+    dets = "".join(f"<DETECTION><QID>{d[0]}</QID>" + (f"<PORT>{d[2]}</PORT>" if len(d) > 2 else "") +
+                   f"<LAST_FOUND_DATETIME>2026-12-20T00:00:00Z</LAST_FOUND_DATETIME><RESULTS>{escape(d[1])}</RESULTS>"
+                   "</DETECTION>" for d in detections)
+    return (f"<HOST_LIST_VM_DETECTION_OUTPUT><RESPONSE><HOST_LIST><HOST><ID>{hid}</ID><IP>{ip}</IP><DETECTION_LIST>"
+            f"{dets}</DETECTION_LIST></HOST></HOST_LIST></RESPONSE></HOST_LIST_VM_DETECTION_OUTPUT>").encode()
+
+
+def psline(cmd, env="LANG=C.UTF-8 PATH=/usr/bin HOME=/root"):
+    return f"root      4242  0.1  0.5 123456 45678 ?        Ssl  Dec21   1:02 {cmd} {env}"
+
+
+AGENT48 = "\n\n".join(("MCP Server detected",
+    psline("/usr/bin/python3 /usr/local/bin/mcp-proxy --host 0.0.0.0 --port 9401 -- docker run -i --rm "
+           "-e REGION=x mcp/fetch", "LANG=C.UTF-8 API_TOKEN=s3cr3tvalue123 USER_AGENT=npm/10 node/v24 linux x64"),
+    psline("node /opt/node/bin/mcp-server-everything streamableHttp", "PORT=9402 HOME=/home/app"),
+    psline("/srv/venv/bin/python /srv/weather-mcp/server.py --host 127.0.0.1 --port 9403"),
+    psline("/srv/venv/bin/python -m example_mcp --port 9404 --api-key abcdefSECRET99")))
+
+
+class AgentProcessLines(unittest.TestCase):
+    def test_environment_is_cut_from_the_command(self):
+        cmd, env = mev.split_env("node s.js --port 1 LANG=C TOKEN=abc DESC=a b c")
+        self.assertEqual(cmd, "node s.js --port 1")
+        self.assertIn("TOKEN=abc", env)
+        self.assertEqual(mev.split_env("docker run -e A=b -e C=d mcp/x PATH=/bin")[0], "docker run -e A=b -e C=d mcp/x")
+        self.assertEqual(mev.split_env("env PORT=1 python s.py HOME=/root")[0], "env PORT=1 python s.py")
+
+    def test_48288_agent_lines_are_processes(self):
+        ev = mev.collect([host_xml(("48288", AGENT48))])["7"]
+        self.assertEqual(set(ev["processes"]), {"9401", "9402", "9404"})       # 9403 binds loopback only
+        self.assertEqual(ev["processes"]["9401"]["path"], "/mcp")              # mcp-proxy server mode
+        self.assertEqual(ev["processes"]["9401"]["server"], "fetch")
+        self.assertEqual(ev["processes"]["9402"]["qid"], "48288")             # port from the environment (PORT=)
+
+    def test_nothing_from_the_environment_or_a_secret_flag_is_kept(self):
+        ev = mev.collect([host_xml(("48288", AGENT48))])["7"]
+        out = repr(ev)
+        for bad in ("s3cr3tvalue123", "API_TOKEN", "USER_AGENT", "node/v24", "linux x64", "HOME=", "abcdefSECRET99"):
+            self.assertNotIn(bad, out)
+
+    def test_48288_with_a_port_is_a_network_result_not_a_process_list(self):
+        ev = mev.collect([host_xml(("48288", "HTTP/1.1 200 OK\n\n" + psline("python mcp_srv.py --port 9405"),
+                                    "9405"))])["7"]
+        self.assertEqual(ev["processes"], {})
+
+
+SVC45460 = "\n".join(('"acpid.service","ACPI event daemon ","loaded/active/running"',
+                      '"weather-mcp-9501.service","Weather tools","loaded/active/running"',
+                      '"\u25cf","failed Docs bridge","docs-mcp.service/loaded/failed"',
+                      '"minecraft-panel.service","Minecraft MCP mod tools","loaded/active/running"',
+                      '"tools-api.service","Model Context Protocol server for tools","loaded/active/running"',
+                      '"numcpus-agent.service","CPU counter","loaded/active/running"'))
+SVC90065 = "\n".join(("Name Status Description ", "AppIDSvc   Application Identity ",
+                      "McpManagementService   McpManagementService ", "Example Agent   Example Agent ",
+                      "McpFiles started MCP file server ", "W32Time started Windows Time "))
+
+
+class ServicesImagesSoftware(unittest.TestCase):
+    def test_systemd_units(self):
+        svc = mev.parse_services(SVC45460)
+        self.assertEqual(len(svc), 6)
+        self.assertEqual(svc[2], dict(name="docs-mcp.service", desc="Docs bridge", state="loaded/failed"))
+        self.assertEqual({x["name"] for x in svc if mev.is_mcp_service(x)},
+                         {"weather-mcp-9501.service", "docs-mcp.service", "tools-api.service"})
+
+    def test_decoy_with_mcp_in_the_description_only_is_not_mcp(self):
+        self.assertFalse(mev.is_mcp_service(dict(name="minecraft-panel.service", desc="Minecraft MCP mod tools")))
+        self.assertFalse(mev.is_mcp_service(dict(name="numcpus-agent.service", desc="CPU counter")))
+
+    def test_windows_services(self):
+        svc = mev.parse_services(SVC90065)
+        self.assertIn(dict(name="Example Agent", desc="Example Agent", state=""), svc)
+        self.assertEqual([x["name"] for x in svc if mev.is_mcp_service(x)], ["McpFiles"])   # not Windows' own
+
+    def test_images(self):
+        t = ("REPOSITORY_-_TAG_-_IMAGE ID_-_CREATED AT_-_SIZE\nmcp/fetch_-_latest_-_sha256:ab_-_2026-01-01_-_1MB\n"
+             "example/numcpus_-_1_-_sha256:cd_-_2026-01-01_-_1MB\n<none>_-_<none>_-_sha256:ef_-_2026-01-01_-_1MB")
+        imgs = mev.parse_images(t)
+        self.assertEqual(len(imgs), 2)
+        self.assertEqual([i["repo"] for i in imgs if mev.mcp_named(i["repo"])], ["mcp/fetch"])
+
+    def test_software_kinds(self):
+        kinds = {n: mev.software_kind(n) for n in (
+            "@modelcontextprotocol/server-memory", "weather-mcp-server", "@example/mcp", "mcp", "mcp-types",
+            "@modelcontextprotocol/sdk", "github.com/example/mcp-go", "fastmcp", "supergateway", "mcp-proxy",
+            "github.com/example/numcpus", "jinja2")}
+        self.assertEqual(kinds, {"@modelcontextprotocol/server-memory": "server", "weather-mcp-server": "server",
+                                 "@example/mcp": "server", "mcp": "sdk", "mcp-types": "sdk",
+                                 "@modelcontextprotocol/sdk": "sdk", "github.com/example/mcp-go": "sdk",
+                                 "fastmcp": "sdk", "supergateway": "bridge", "mcp-proxy": "bridge",
+                                 "github.com/example/numcpus": "", "jinja2": ""})
+
+    def test_software_list(self):
+        t = ("SoftwareName\tSoftwareVersion\tTechnologyName\t\n@modelcontextprotocol/server-memory\t2.2.4\tNode.js\t\n"
+             "mcp\t1.27.1\tPython\t\njinja2\t3.0.3\tPython\t")
+        self.assertEqual(mev.parse_software(t)[1], dict(name="mcp", version="1.27.1", tech="Python"))
+
+
+def support_pages():
+    procs = "\n".join((HDR, ps("/srv/venv/bin/python", "/srv/venv/bin/python /srv/app/server.py --transport sse --port 9501"),
+                       ps("node", "node /usr/lib/node_modules/supergateway/dist/index.js --stdio "
+                                  "npx -y @modelcontextprotocol/server-memory --port 9502")))
+    imgs = "REPOSITORY_-_TAG_-_IMAGE ID_-_CREATED AT_-_SIZE\nmcp/github_-_latest_-_sha256:ab_-_2026-01-01_-_1MB"
+    soft = ("SoftwareName\tSoftwareVersion\tTechnologyName\t\n@modelcontextprotocol/server-memory\t2.2.4\tNode.js\t\n"
+            "mcp\t1.27.1\tPython\t\nsupergateway\t4.5.0\tNode.js\t")
+    listen = "tcp LISTEN 0 5 0.0.0.0:9501 0.0.0.0:*\ntcp LISTEN 0 5 0.0.0.0:9502 0.0.0.0:*\n"
+    return [host_xml(("45565", procs), ("45388", listen), ("45460", SVC45460), ("48207", imgs), ("993308", soft))]
+
+
+class SupportingEvidence(unittest.TestCase):
+    def cands(self, pages):
+        import types
+        import mcp_detect_to_scan as m
+        a = types.SimpleNamespace(days=0, scanner="auto", appliance=None)
+        return {c["port"]: c for c in m.build(a, pages, pages, m.DEFAULT_VERDICTS, None, None, None, None)[0]}
+
+    def test_supporting_column_and_name_from_service(self):
+        c = self.cands(support_pages())
+        self.assertEqual(set(c), {"9501", "9502"})                            # the image alone adds no row
+        self.assertIn("systemd unit weather-mcp-9501.service", c["9501"]["supporting"])
+        self.assertEqual(c["9501"]["server"], "weather-mcp-9501")            # name from the service with its port
+        self.assertIn("package @modelcontextprotocol/server-memory 2.2.4", c["9502"]["supporting"])
+        self.assertIn("bridge supergateway 4.5.0", c["9502"]["supporting"])
+
+    def test_sdk_list_only_on_potential_process_rows(self):
+        procs = "\n".join((HDR, ps("/srv/venv/bin/python", "/srv/venv/bin/python /srv/app/run.py --transport http "
+                                                           "--port 9503")))
+        soft = "SoftwareName\tSoftwareVersion\tTechnologyName\t\nmcp\t1.27.1\tPython\t"
+        c = self.cands([host_xml(("45565", procs), ("993308", soft))])["9503"]
+        self.assertEqual(c["confidence"], "potential")                       # path not in the command
+        self.assertIn("MCP libraries on the host: mcp 1.27.1", c["supporting"])
+
+    def test_confidence_does_not_change(self):
+        pages = support_pages()
+        plain = self.cands([host_xml(*[(q, t) for q, t in [
+            (d.findtext("QID"), d.findtext("RESULTS")) for d in __import__("xml.etree.ElementTree", fromlist=["x"])
+            .fromstring(pages[0]).iter("DETECTION")] if q in ("45565", "45388")])])
+        withs = self.cands(pages)
+        self.assertEqual({p: c["confidence"] for p, c in plain.items()},
+                         {p: c["confidence"] for p, c in withs.items()})
+
+    def test_image_or_package_alone_is_never_a_server(self):
+        imgs = "REPOSITORY_-_TAG_-_IMAGE ID_-_CREATED AT_-_SIZE\nmcp/github_-_latest_-_sha256:ab_-_2026-01-01_-_1MB"
+        soft = "SoftwareName\tSoftwareVersion\tTechnologyName\t\n@modelcontextprotocol/server-memory\t2.2.4\tNode.js\t"
+        self.assertEqual(self.cands([host_xml(("48207", imgs), ("993308", soft), ("45460", SVC45460))]), {})
+
+    def test_unmatched_items_become_a_note(self):
+        notes = mev.attach_support({}, mev.collect_support(support_pages())["7"])
+        self.assertTrue(any("mcp/github" in n for n in notes))
+
+    def test_folder_only_process_is_not_promoted_by_a_service(self):
+        procs = "\n".join((HDR, ps("/opt/mcp-tools/v/bin/python", "/opt/mcp-tools/v/bin/python /opt/mcp-tools/api.py "
+                                                                  "--port 9501 --path /api")))
+        c = self.cands([host_xml(("45565", procs), ("45388", "tcp LISTEN 0 5 0.0.0.0:9501 0.0.0.0:*\n"),
+                                 ("45460", SVC45460))])
+        self.assertEqual(c["9501"]["confidence"], "potential")
+        self.assertIn("folder", c["9501"]["note"])
+
+
 if __name__ == "__main__":
     unittest.main()
