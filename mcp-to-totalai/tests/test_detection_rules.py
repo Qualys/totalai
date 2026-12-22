@@ -788,7 +788,7 @@ class MergeScannerRecord(unittest.TestCase):
         self.assertEqual(out, {"2": "1"})
         self.assertIn(("1", "9000"), d48)
         self.assertIn("9000", ev["1"]["net_open"])
-        self.assertIn("198.51.100.7", ev["1"]["scan_addrs"])
+        self.assertIn(("198.51.100.7", "9000"), ev["1"]["reached"])
 
     def test_shared_address_is_not_merged(self):
         import mcp_detect_to_scan as m
@@ -987,6 +987,322 @@ class SupportingEvidence(unittest.TestCase):
                                  ("45460", SVC45460))])
         self.assertEqual(c["9501"]["confidence"], "potential")
         self.assertIn("folder", c["9501"]["note"])
+
+
+# ---------------------------------------------------------------- review of 1.5.0: regression tests
+def _empty_ev():
+    return dict(processes={}, containers=[], listening=set(), net_open=set(), reached=set(), last={},
+                has_listen_data=False, scanner_scan={}, route=[], portless=[], listen_owner={}, loopback_procs=[])
+
+
+def _cands(procs_text, listening, **kw):
+    procs = mev.parse_processes("\n".join((HDR, procs_text)), **kw)
+    ev = dict(_empty_ev(), processes={k: dict(v, qid="45565", last="x") for k, v in procs.items() if k.isdigit()},
+              listening=set(listening), has_listen_data=True)
+    return mev.host_candidates(ev)[0]
+
+
+def _host(hid, ip, dets, asset_id="", public_ip="", found="2026-12-20T00:00:00Z"):
+    """One HOST element: dets are (qid, results[, port[, last found]])."""
+    from xml.sax.saxutils import escape
+    md = (f"<METADATA><EC2><ATTRIBUTE><NAME>latest/meta-data/public-ipv4</NAME><VALUE>{public_ip}</VALUE></ATTRIBUTE>"
+          f"</EC2></METADATA>") if public_ip else ""
+    out = "".join(f"<DETECTION><QID>{d[0]}</QID>" + (f"<PORT>{d[2]}</PORT>" if len(d) > 2 and d[2] else "") +
+                  f"<LAST_FOUND_DATETIME>{d[3] if len(d) > 3 else found}</LAST_FOUND_DATETIME>"
+                  f"<RESULTS>{escape(d[1])}</RESULTS></DETECTION>" for d in dets)
+    return (f"<HOST><ID>{hid}</ID><ASSET_ID>{asset_id}</ASSET_ID><IP>{ip}</IP>{md}<DETECTION_LIST>{out}"
+            f"</DETECTION_LIST></HOST>")
+
+
+def _page(*hosts):
+    return ("<HOST_LIST_VM_DETECTION_OUTPUT><RESPONSE><HOST_LIST>" + "".join(hosts) +
+            "</HOST_LIST></RESPONSE></HOST_LIST_VM_DETECTION_OUTPUT>").encode()
+
+
+def _build(pages, scanner="auto", days=0, cutoff=None, csam=None, scanner_lookup=None, support_lookup=None):
+    import types
+    import mcp_detect_to_scan as m
+    a = types.SimpleNamespace(days=days, scanner=scanner, appliance=None)
+    lookup = (lambda ids: {i: csam[i] for i in ids if i in csam}) if csam is not None else None
+    return {c["port"]: c for c in m.build(a, pages, pages, m.DEFAULT_VERDICTS, cutoff, lookup, lambda: [],
+                                          scanner_lookup, support_lookup)[0]}
+
+
+class TransportFlagOnly(unittest.TestCase):                      # B1
+    def test_transport_flag_without_an_mcp_word_stays_potential(self):
+        for args, port in (("-transport http -addr 0.0.0.0:9000 -base-path /api", "9000"),
+                           ("--transport sse --port 9001 --path /events", "9001")):
+            self.assertEqual(mev.mcp_strength("/usr/local/bin/myapi " + args), "transport")
+            c = _cands(ps("/usr/local/bin/myapi", args), {port})[port]
+            self.assertEqual(c["confidence"], "potential")
+            self.assertIn("--transport", c["note"])
+        self.assertEqual(mev.mcp_strength("java -jar billing.jar --transport http --server.port=8443 --endpoint /b"),
+                         "transport")
+
+    def test_real_mcp_commands_still_likely(self):
+        for exe, args, port in (("/usr/bin/php", "/opt/mcp-x/server.php --transport sse --port 9006", "9006"),
+                                ("/usr/local/bin/mcpgo-server", "-transport sse -addr 0.0.0.0:9007", "9007"),
+                                ("node", "node /srv/weather-mcp/dist/index.js --transport sse --port 9008", "9008")):
+            self.assertEqual(_cands(ps(exe, args), {port})[port]["confidence"], "likely", args)
+
+    def test_qualys_flagged_agent_line_keeps_a_transport_flag(self):
+        self.assertEqual(mev.mcp_strength("/usr/local/bin/tools --transport sse --port 9009", flagged=True), "flag")
+        ev = mev.collect([host_xml(("48288", "MCP Server detected\n\n" +
+                                    psline("/usr/local/bin/tools --transport sse --port 9009 --path /sse")))])["7"]
+        self.assertEqual(ev["processes"]["9009"]["strength"], "flag")
+
+
+class LongCommandLines(unittest.TestCase):                       # B2
+    def assertFast(self, fn, arg, limit=0.05):
+        import time
+        t0 = time.perf_counter()
+        fn(arg)
+        self.assertLess(time.perf_counter() - t0, limit, f"{fn.__name__} on {arg[:40]!r}...")
+
+    def test_200_flags_after_mcp_proxy_parse_fast(self):
+        line = "/usr/bin/python3 /usr/local/bin/mcp-proxy " + " ".join(f"--flag-{i} value{i}" for i in range(200))
+        for fn in (mev.mcp_strength, mev.transport_of, mev.mcp_name, mev.identity, mev.port_in, mev.redact,
+                   mev.auth_of, mev.bind_of):
+            self.assertFast(fn, line)
+        self.assertFast(mev.parse_processes, "\n".join((HDR, ps("/usr/bin/python3", line))))
+        self.assertFast(mev.parse_processes, psline(line))
+
+    def test_adversarial_words_parse_fast(self):
+        for unit in ("--a ", "--a b ", "mcp-proxy ", "mcp_", "MCP", "mcp-server-everything", "a.", "a-", "x-mcp",
+                     "token", "--token", "supergateway --stdio ", "a/", "@a", "MCP_", "mcp:", "1:"):
+            cmd = ("mcp-proxy " + unit * 2000)[:5000]
+            for fn in (mev.mcp_strength, mev.transport_of, mev.mcp_name, mev.port_in, mev.redact, mev.split_env,
+                       mev.command_of, mev.bind_of):
+                self.assertFast(fn, cmd)
+
+    def test_command_is_cut_before_matching(self):
+        self.assertLessEqual(len(mev.command_of(psline("node /srv/mcp-server.js " + "x" * 50000))), mev.MAX_CMD)
+        rows = mev.process_rows("\n".join((HDR, ps("node", "node /srv/mcp-server.js " + "y" * 50000))))
+        self.assertLessEqual(len(rows[0][0]), mev.MAX_CMD)
+
+
+class MergeExposureAndWindow(unittest.TestCase):                 # B3, S1
+    def setUp(self):
+        import mcp_detect_to_scan as m
+        self.m = m
+        m.log = lambda *a: None
+
+    def test_port_seen_only_on_the_private_address_is_not_external(self):
+        hosts = {"1": dict(ip="10.0.0.5", public_ip="198.51.100.7", asset_id="a1"), "2": dict(ip="198.51.100.7")}
+        ev = {"1": dict(_empty_ev(), processes={"8000": {}}, has_listen_data=True, net_open={"8000"}),
+              "2": dict(_empty_ev(), net_open={"443"})}
+        self.assertEqual(self.m.merge_scanner_records(hosts, {}, ev, {}, {"1"}, _empty_ev()), {"2": "1"})
+        self.assertNotIn(("198.51.100.7", "8000"), ev["1"]["reached"])
+        self.assertIn(("198.51.100.7", "443"), ev["1"]["reached"])
+        self.assertEqual(mev.exposure(hosts["1"], "8000", ev["1"]["reached"]), "external-unverified")
+        self.assertEqual(mev.exposure(hosts["1"], "443", ev["1"]["reached"]), "external")
+
+    def test_internally_seen_port_not_external_in_build(self):
+        listen = "tcp LISTEN 0 5 0.0.0.0:8000 0.0.0.0:*\n"
+        procs = "\n".join((HDR, ps("node", "node /srv/mcp-server.js --port 8000 --path /mcp")))
+        page = _page(_host("1", "10.0.0.5", [("45565", procs), ("45388", listen), ("82023", "8000\tunknown\n")],
+                           public_ip="198.51.100.7"),
+                     _host("2", "198.51.100.7", [("82023", "443\thttps\n")]))
+        c = _build([page])["8000"]
+        self.assertEqual(c["exposure"], "external-unverified")
+
+    def test_current_csam_public_ip_wins_over_the_host_record(self):
+        hosts = {"1": dict(ip="10.0.0.5", public_ip="198.51.100.7", asset_id="11"), "2": dict(ip="198.51.100.9"),
+                 "3": dict(ip="198.51.100.7")}
+        ev = {"1": dict(_empty_ev(), processes={"8000": {}}, has_listen_data=True),
+              "2": dict(_empty_ev(), net_open={"8000"}), "3": dict(_empty_ev(), net_open={"8000"})}
+        out = self.m.merge_scanner_records(hosts, {"11": dict(public_ip="198.51.100.9")}, ev, {}, {"1"}, _empty_ev())
+        self.assertEqual(out, {"2": "1"})                     # the old address .7 is not host 1's any more
+
+    def test_address_claimed_by_a_host_outside_the_agent_set_is_not_merged(self):
+        hosts = {"1": dict(ip="10.0.0.5", public_ip="198.51.100.7"), "4": dict(ip="10.0.0.6", public_ip="198.51.100.7"),
+                 "2": dict(ip="198.51.100.7")}
+        ev = {"1": dict(_empty_ev(), processes={"8000": {}}), "4": _empty_ev(), "2": dict(_empty_ev(), net_open={"1"})}
+        self.assertEqual(self.m.merge_scanner_records(hosts, {}, ev, {}, {"1"}, _empty_ev()), {})
+
+    def test_scanner_data_older_than_the_agent_window_is_not_merged(self):
+        hosts = {"1": dict(ip="10.0.0.5", public_ip="198.51.100.7"), "2": dict(ip="198.51.100.7")}
+        ev = {"1": dict(_empty_ev(), processes={"8000": {}}, last={"45565": "2026-12-20T00:00:00Z"}),
+              "2": dict(_empty_ev(), net_open={"8000"}, last={"82023": "2026-09-01T00:00:00Z"})}
+        self.assertEqual(self.m.merge_scanner_records(hosts, {}, ev, {}, {"1"}, _empty_ev()), {})
+        self.assertNotIn("8000", ev["1"]["net_open"])
+        ev["2"]["last"]["82023"] = "2026-12-01T00:00:00Z"     # within 30 days of the agent's evidence
+        self.assertEqual(self.m.merge_scanner_records(hosts, {}, ev, {}, {"1"}, _empty_ev()), {"2": "1"})
+
+    def test_with_days_the_cutoff_is_the_window(self):
+        from datetime import datetime, timezone
+        hosts = {"1": dict(ip="10.0.0.5", public_ip="198.51.100.7"), "2": dict(ip="198.51.100.7")}
+        ev = {"1": dict(_empty_ev(), processes={"8000": {}}, last={"45565": "2026-12-20T00:00:00Z"}),
+              "2": dict(_empty_ev(), net_open={"8000"}, last={"82023": "2026-12-10T00:00:00Z"})}
+        cutoff = datetime(2026, 12, 15, tzinfo=timezone.utc)
+        self.assertEqual(self.m.merge_scanner_records(hosts, {}, ev, {}, {"1"}, _empty_ev(), cutoff), {})
+
+
+class EnvironmentCut(unittest.TestCase):                         # S2, N7
+    def test_name_value_arguments_are_not_the_environment(self):
+        for cmd in ("uv run --with mcp==1.6 server.py --transport sse --port 8000 --path /sse",
+                    "mcp-proxy --port 9000 -- docker run -i --rm --mount type=bind,src=/data,dst=/data mcp/filesystem",
+                    "docker run --label k=v -p 8000:8000 mcp/x", "helm upgrade x --set image.tag=1 --set A=B chart",
+                    "docker run -e API_KEY=x --build-arg V=1 mcp/y", "make PORT=8000 --jobs 2"):
+            self.assertEqual(mev.split_env(cmd), (cmd, ""), cmd)
+        self.assertEqual(mev.transport_of(mev.command_of(psline(
+            "uv run --with mcp==1.6 server.py --transport sse --port 8000 --path /sse")))[1], "/sse")
+        self.assertEqual(mev.mcp_name("mcp-proxy --port 9000 -- docker run -i --rm --mount type=bind,src=/d,dst=/d "
+                                      "mcp/filesystem"), "filesystem")
+
+    def test_trailing_environment_is_still_cut(self):
+        self.assertEqual(mev.split_env("node s.js --port 1 --verbose LANG=C PATH=/bin HOME=/root")[0],
+                         "node s.js --port 1 --verbose LANG=C")
+        self.assertEqual(mev.command_of(psline("node s.js --port 1 --verbose", "LANG=C PATH=/bin HOME=/root")),
+                         "node s.js --port 1 --verbose")
+        cmd, env = mev.split_env("node mcp.js --port 1 BASH_FUNC_x%%=() {  echo mcp-server --port 2; } LANG=C")
+        self.assertEqual(cmd, "node mcp.js --port 1")
+        for line in AGENT48.split("\n\n")[1:]:
+            self.assertNotRegex(mev.command_of(line), r"HOME=|PATH=|API_TOKEN|USER_AGENT|node/v24|linux x64")
+
+
+class SupportingEvidenceFetch(unittest.TestCase):                # S3
+    def test_support_qids_are_not_in_the_evidence_call(self):
+        ev = set(mev.EVIDENCE_QIDS.split(","))
+        self.assertFalse(ev & set(mev.SUPPORT_QIDS))
+
+    def test_support_read_only_for_candidate_hosts_and_services_for_listening_hosts(self):
+        listen = "tcp LISTEN 0 5 0.0.0.0:9501 0.0.0.0:*\ntcp LISTEN 0 5 0.0.0.0:9601 0.0.0.0:*\n"
+        procs = "\n".join((HDR, ps("node", "node /srv/mcp-server.js --port 9501 --path /mcp")))
+        page = _page(_host("1", "10.0.0.5", [("45565", procs), ("45388", listen)]),
+                     _host("2", "10.0.0.6", [("45388", listen)]),
+                     _host("3", "10.0.0.7", [("45565", "\n".join((HDR, ps("sshd", "/usr/sbin/sshd -D"))))]))
+        calls = []
+        svc = '"mcp-9601.service","Docs tools","loaded/active/running"'
+
+        def lookup(ids, svc_ids):
+            calls.append((ids, svc_ids))
+            return [_page(_host("2", "10.0.0.6", [("45460", svc)]))]
+        c = _build([page], support_lookup=lookup)
+        self.assertEqual(calls, [(["1"], ["2"])])
+        self.assertEqual(set(c), {"9501", "9601"})             # 9601 from host 2's service rule
+
+    def test_fetch_support_uses_the_api_of_the_evidence_call(self):
+        import types
+        from unittest import mock
+        import mcp_detect_to_scan as m
+        a = types.SimpleNamespace(vm_api_used="classic", save_xml=None, days=0, tags=None, scan_years=1)
+        with mock.patch.object(m, "detections", return_value=["p"]) as d:
+            self.assertEqual(m.fetch_support(a, "api", "auth", "gw", "tok", ["7", "8"], mev.SUPPORT_QIDS, "s"), ["p"])
+        self.assertEqual(d.call_args[0][2], ",".join(mev.SUPPORT_QIDS))
+        self.assertEqual(d.call_args[1]["ids"], ["7", "8"])
+        a.vm_api_used = "new"
+        with mock.patch.object(prep, "hld_detections", return_value=["q"]) as h:
+            self.assertEqual(m.fetch_support(a, "api", "auth", "gw", "tok", ["7"], mev.SERVICE_QIDS, "s"), ["q"])
+        body = h.call_args[0][2]
+        self.assertEqual((body["hostTarget"], body["qidFilter"]["includeQids"]), ({"hostIds": [7]}, [45460, 90065]))
+        self.assertEqual(m.fetch_support(a, "api", "auth", "gw", "tok", [], mev.SERVICE_QIDS, "s"), [])
+
+    def test_parse_reads_only_the_asked_qids(self):
+        from unittest import mock
+        page = host_xml(("45565", "x"), ("993308", "SoftwareName\tSoftwareVersion\n" + "a\t1\n" * 10))
+        with mock.patch.object(prep, "classify_agent", side_effect=AssertionError("parsed")):
+            self.assertEqual(prep.parse([page], qids={prep.QID_SERVER}), [])
+
+
+class LoopbackBinds(unittest.TestCase):                          # S4
+    def test_loopback_forms(self):
+        for cmd in ("mcp-server-x --host=localhost:8000 --port 8000", "mcp-server-x --host 127.0.0.2 --port 8000",
+                    "mcp-server-x --host 0:0:0:0:0:0:0:1 --port 8000", "mcp-server-x --host '[::1]' --port 8000",
+                    "mcp-server-x --listen [::1]:8000", "mcp-server-x --bind 127.0.0.1 --port 8000",
+                    "mcp-x -addr 127.0.0.1:9000"):
+            self.assertTrue(mev.is_loopback(mev.bind_of(cmd)), cmd)
+        for cmd in ("mcp-server-x --host 0.0.0.0 --port 8000", "mcp-server-x --bind 10.0.0.5 --port 8000",
+                    "mcp-server-x --listen [::]:8000"):
+            self.assertFalse(mev.is_loopback(mev.bind_of(cmd)), cmd)
+
+    def test_loopback_process_is_noted(self):
+        procs = mev.parse_processes("\n".join((HDR, ps("/srv/venv/bin/python",
+                                                       "/srv/weather-mcp/server.py --host 127.0.0.1 --port 9403"))))
+        self.assertNotIn("9403", procs)
+        ev = dict(_empty_ev(), loopback_procs=[dict(p, qid="45565", last="x") for p in procs["loopback"]])
+        out, notes = mev.host_candidates(ev)
+        self.assertEqual(out, {})
+        self.assertTrue(any("9403" in n and "loopback" in n for n in notes), notes)
+
+    def test_loopback_listeners(self):
+        loop = set()
+        ports = mev.parse_listening("tcp LISTEN 0 5 127.0.0.2:9701 0.0.0.0:*\ntcp6 0 0 ::1:9702 :::* LISTEN\n"
+                                    "tcp LISTEN 0 5 [::ffff:127.0.0.1]:9703 [::]:*\ntcp LISTEN 0 5 0.0.0.0:9704 0.0.0.0:*\n",
+                                    loop)
+        self.assertEqual((ports, loop), ({"9704"}, {"9701", "9702", "9703"}))
+
+
+class AuthKindOnly(unittest.TestCase):                           # S5
+    def test_auth_value_is_never_kept(self):
+        import mcp_detect_to_scan as m
+        for cmd, kind in (("mcp-x --auth-mode jwt_k9Zq2SigningKeyValue --port 1", "jwt"),
+                          ("mcp-x --auth-type oauth2SecretValue77 --port 1", "oauth"),
+                          ("mcp-x --auth api_key --port 1", "api-key"), ("mcp-x --auth=XAuth --port 1", "token")):
+            self.assertEqual(mev.auth_of(cmd), kind, cmd)
+            self.assertIn(kind, mev.AUTH_VOCAB)
+        self.assertEqual(mev.auth_kind("jwt_k9Zq2SigningKeyValue"), "jwt")
+        self.assertEqual(mev.auth_kind("SomethingElse123"), "unknown")
+        note = m.auth_note(dict(action="create", auth_hint="jwt_k9Zq2SigningKeyValue"))
+        self.assertNotIn("k9zq2", note.lower())
+        self.assertIn("AUTH REQUIRED (jwt", note)
+        self.assertIn("QID 48288 auth challenge", m.auth_note(dict(action="create", auth_hint=m.AUTH_48288)))
+
+
+class PortlessRedacted(unittest.TestCase):                       # N1
+    def test_portless_command_is_redacted_and_keeps_the_kind(self):
+        out = mev.parse_processes("\n".join((HDR, ps("C:\\a\\McpServer.exe",
+                                                     "C:\\a\\McpServer.exe --api-key ghsecretvalue99 --auth bearer"))))
+        self.assertNotIn("ghsecretvalue99", repr(out))
+        self.assertEqual(out["portless"][0]["auth"], "bearer")
+        self.assertIn("<redacted>", out["portless"][0]["cmd"])
+
+
+class MoreNits(unittest.TestCase):
+    def test_stronger_process_replaces_the_evidence(self):                # N2
+        out = mev.parse_processes("\n".join((HDR, ps("/srv/v/bin/python", "/opt/mcp-x/a.py --port 9801 --path /x"),
+                                             ps("node", "node /srv/mcp-server-y.js --port 9801 --path /y"))))
+        self.assertEqual((out["9801"]["strength"], out["9801"]["path"]), ("name", "/y"))
+        self.assertIn("mcp-server-y", out["9801"]["cmd"])
+
+    def test_old_handshake_name_does_not_rename_a_row(self):              # N3
+        from datetime import datetime, timezone
+        init = results('HTTP/1.1 200 OK\nContent-Type: application/json\n\n{"jsonrpc":"2.0","id":1,"result":{'
+                       '"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"OldName","version":"1"}}}')
+        procs = "\n".join((HDR, ps("node", "node /srv/mcp-server-new.js --port 8000 --path /mcp")))
+        page = _page(_host("1", "10.0.0.5", [("45565", procs, "", "2026-12-21T00:00:00Z"),
+                                              ("45388", "tcp LISTEN 0 5 0.0.0.0:8000 0.0.0.0:*\n", "",
+                                               "2026-12-21T00:00:00Z"),
+                                              ("48288", init, "8000", "2026-11-01T00:00:00Z")]))
+        c = _build([page], days=10, cutoff=datetime(2026, 12, 15, tzinfo=timezone.utc))["8000"]
+        self.assertNotEqual(c["server"], "OldName")
+        self.assertIn("mcp-server-new", c["server"])
+        self.assertNotEqual(c["confidence"], "confirmed")
+
+    def test_no_scanner_history_for_external_scans(self):                  # N4 + scanner-history skip
+        procs = "\n".join((HDR, ps("node", "node /srv/mcp-server.js --port 8000 --path /mcp")))
+        page = _page(_host("1", "10.0.0.5", [("45565", procs), ("45388", "tcp LISTEN 0 5 0.0.0.0:8000 0.0.0.0:*\n"),
+                                              ("45038", "Start time: Mon, Dec 21 2026, 00:00:00 GMT")]))
+        seen = []
+        lookup = lambda want, apps: seen.append(dict(want)) or {}
+        _build([page], scanner="EXTERNAL", scanner_lookup=lookup)
+        self.assertEqual(seen, [])
+        _build([page], scanner="auto", scanner_lookup=lookup)          # internal host: its scanner is looked up
+        self.assertEqual(list(seen[0]), ["1"])
+
+    def test_service_port_known_only_to_csam(self):                       # N5
+        svc = '"mcp-9701.service","Docs tools","loaded/active/running"'
+        page = _page(_host("1", "10.0.0.5", [("45460", svc), ("45388", "tcp LISTEN 0 5 0.0.0.0:22 0.0.0.0:*\n")],
+                           asset_id="11"))
+        csam = {"11": dict(open_ports={"9701"}, port_seen={}, instance_state="", public_ip="", public_dns="",
+                           cloud_provider="")}
+        self.assertIn("9701", _build([page], csam=csam))
+
+    def test_package_folder_above_dist_is_the_name(self):                  # N6
+        cmd = "node /srv/mcp-server-postgres/build/index.js --port 3001"
+        self.assertEqual(mev.mcp_strength(cmd), "name")
+        self.assertEqual(mev.mcp_name(cmd), "mcp-server-postgres")
+        self.assertEqual(mev.mcp_strength("node /srv/app/dist/index.js --port 3001"), "")
 
 
 if __name__ == "__main__":
