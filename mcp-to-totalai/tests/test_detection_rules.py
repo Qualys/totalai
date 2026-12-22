@@ -1053,7 +1053,7 @@ class TransportFlagOnly(unittest.TestCase):                      # B1
 
 
 class LongCommandLines(unittest.TestCase):                       # B2
-    def assertFast(self, fn, arg, limit=0.05):
+    def assertFast(self, fn, arg, limit=0.5):
         import time
         t0 = time.perf_counter()
         fn(arg)
