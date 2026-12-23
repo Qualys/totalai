@@ -452,7 +452,7 @@ def _txt(d):
 
 
 def _dash_mcp(cmd):
-    """'<name>-mcp' (as r'\b([\w.-]+-mcp)\b' would find it) by a walk over the [\w.-] runs: linear."""
+    r"""'<name>-mcp' (as r'\b([\w.-]+-mcp)\b' would find it) by a walk over the [\w.-] runs: linear."""
     for run in re.findall(r"[\w.-]+", cmd):
         run = run.lstrip(".-")
         best = ""
