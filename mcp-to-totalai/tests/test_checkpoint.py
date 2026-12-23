@@ -561,39 +561,91 @@ class StatefulCursors(CheckpointCase):
             cp.keep("test")
         self.assertEqual(cp.responses, {})
 
-    def test_scroll_chain(self):
-        url = "https://gw.example/tai/api/1.1/asset/search"
-
+    def scroll_fn(self, total=3):
+        """A TotalAI-like search: one item per page, scrollInfo on every page, an empty page after the last item."""
         def fn(u, m, b):
             s = json.loads(b).get("scrollInfo")
             k = int(s["n"]) if s else 0
-            return json.dumps({"content": [{"id": k}], "totalElements": 3, "scrollInfo": {"n": k + 1}}).encode()
+            items = [{"id": k, "url": f"http://h{k}:1"}] if k < total else []
+            return json.dumps({"content": items, "totalElements": total, "scrollInfo": {"n": k + 1}}).encode()
+        return fn
 
-        def walk(fake, kill_after=None):
-            urllib.request.urlopen = fake
+    def scroll_walk(self, fake, stop_at_total=False, kill_after=None):
+        url = "https://gw.example/tai/api/1.1/asset/search"
+        urllib.request.urlopen = fake
+        cp = self.cp()
+        cp.start()
+        cp.install()
+        out, scroll = [], None
+        try:
+            while True:
+                body = {"size": 1, **({"scrollInfo": scroll} if scroll else {})}
+                d = json.loads(urllib.request.urlopen(req(url, json.dumps(body).encode())).read())
+                out += d["content"]
+                scroll = d["scrollInfo"]
+                if kill_after and len(out) == kill_after:
+                    return cp, None
+                if not d["content"] or (stop_at_total and len(out) >= d["totalElements"]):
+                    return cp, out
+        finally:
+            cp.keep("test")
+
+    def test_scroll_chain_is_saved_only_after_its_empty_page(self):
+        cp, _ = self.scroll_walk(Responder(self.scroll_fn()), kill_after=2)
+        self.assertEqual(cp.responses, {})
+        cp, out = self.scroll_walk(Responder(self.scroll_fn()))
+        self.assertEqual(len(cp.responses), 4)                   # 3 pages + the empty page that ends the scroll
+        fake = Responder(self.scroll_fn())
+        cp, out2 = self.scroll_walk(fake)
+        self.assertEqual((out2, fake.calls), (out, []))
+
+    def test_scroll_that_stops_at_total_elements_is_not_saved(self):
+        """A caller that stops at totalElements never sends the tail: the chain is not saved, and another caller
+        that asks for the tail later in the same run (exp3) does not continue a replayed head with an old cursor."""
+        cp, out = self.scroll_walk(Responder(self.scroll_fn()), stop_at_total=True)
+        self.assertEqual(len(out), 3)
+        self.assertEqual(cp.responses, {})
+        self.assertEqual(cp.pending, {})                        # unfinished chain dropped at the end of the run
+
+    def test_reviewer_scenario_existing_assets_tail_after_total(self):
+        """exp3: totalai.existing_mcp_assets asks once more after totalElements; a resumed run must not send that
+        tail with the first run's cursor."""
+        from server import totalai
+        live = []
+
+        def fn(u, m, b):
+            s = json.loads(b).get("scrollInfo")
+            live.append(s)
+            items = [] if s else [{"id": 1, "url": "http://a:1"}, {"id": 2, "url": "http://b:1"}]
+            return json.dumps({"content": items, "totalElements": 2, "scrollInfo": {"t": "S1"}}).encode()
+        for run in (1, 2):
+            urllib.request.urlopen = Responder(fn)
             cp = self.cp()
             cp.start()
             cp.install()
-            out, scroll = [], None
             try:
-                while True:
-                    body = {"size": 1, **({"scrollInfo": scroll} if scroll else {})}
-                    d = json.loads(urllib.request.urlopen(req(url, json.dumps(body).encode())).read())
-                    out += d["content"]
-                    scroll = d["scrollInfo"]
-                    if kill_after and len(out) == kill_after:
-                        return cp, None
-                    if len(out) >= d["totalElements"]:
-                        return cp, out
+                with unittest.mock.patch.object(totalai, "log", lambda *a: None, create=True):
+                    self.assertEqual(len(totalai.existing_mcp_assets("https://gw.example", "tok")), 2)
             finally:
                 cp.keep("test")
-        cp, _ = walk(Responder(fn), kill_after=2)
-        self.assertEqual(cp.responses, {})
-        cp, out = walk(Responder(fn))
-        self.assertEqual(len(cp.responses), 3)                   # complete (totalElements reached): saved
-        fake = Responder(fn)
-        cp, out2 = walk(fake)
-        self.assertEqual((out2, fake.calls), (out, []))
+            if run == 1:
+                self.assertEqual(live, [None, {"t": "S1"}])
+                live.clear()
+        self.assertEqual(live, [])                               # run 2: the whole chain replayed, nothing live
+
+    def test_unfinished_chain_is_dropped_when_the_endpoint_is_asked_again(self):
+        urllib.request.urlopen = Responder(self.scroll_fn())
+        cp = self.cp()
+        cp.start()
+        cp.install()
+        url = "https://gw.example/tai/api/1.1/asset/search"
+        try:
+            urllib.request.urlopen(req(url, b'{"size": 1}')).read()                 # head, then the caller stops
+            self.assertEqual(len(cp.pending), 1)
+            urllib.request.urlopen(req(url, b'{"size": 1, "q": 2}')).read()          # a new chain on that endpoint
+            self.assertEqual(len(cp.pending), 1)                                     # only the new one is held
+        finally:
+            cp.keep("test")
 
     def test_stateless_cursors_stay_cached(self):
         cp, _ = self.run_plan(FakeQualys(fail_on=4))             # classic id_min paging, killed on page 3
@@ -603,6 +655,52 @@ class StatefulCursors(CheckpointCase):
         self.assertFalse(checkpoint.cacheable(
             "GET", "https://api.example/api/3.0/fo/appliance/?action=list&output_mode=full"))
         self.assertFalse(checkpoint.cacheable("POST", "https://gw.example/tas/rest/appliance/1.0/search"))
+
+
+class InterruptKeepsCheckedPages(CheckpointCase):
+    """Re-review B: Ctrl+C inside a batch keeps the pages already saved (each was checked); an error drops them."""
+
+    def pages_in_batch(self, exc):
+        urllib.request.urlopen = Responder(lambda u, m, b: page(1))
+        cp = self.cp()
+        cp.start()
+        cp.install()
+        try:
+            with checkpoint.batch():
+                for i in range(50):                                # 50 classic id_min pages of an --ips range
+                    urllib.request.urlopen(f"https://api.example/api/6.0/fo/asset/host/vm/detection/?ips=x&id_min={i}")
+                raise exc
+        except BaseException:
+            pass
+        finally:
+            cp.keep("test")
+        again = self.cp()
+        again.start()
+        return len(again.responses)
+
+    def test_reviewer_scenario_ctrl_c_keeps_pages(self):
+        self.assertEqual(self.pages_in_batch(KeyboardInterrupt()), 50)
+
+    def test_exit_keeps_pages(self):
+        self.assertEqual(self.pages_in_batch(SystemExit(1)), 50)
+
+    def test_error_drops_the_batch(self):
+        self.assertEqual(self.pages_in_batch(prep.VMApiError("HTTP 500")), 0)
+
+
+class AnswersLogAppend(CheckpointCase):
+    def test_append_after_a_cut_line_starts_a_new_line(self):
+        cp, _ = self.run_plan(FakeQualys(fail_on=3))             # login, page 1, killed on page 2
+        with open(cp.log_path, "a", encoding="utf-8") as f:
+            f.write('{"add": "cut-0", "fi')                        # kill -9 in the middle of an append
+        cp2, pages = self.run_plan(FakeQualys())
+        self.assertEqual(len(pages), 3)
+        with open(cp2.log_path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        self.assertEqual(lines[1], '{"add": "cut-0", "fi')
+        cp3 = self.cp()
+        cp3.start()
+        self.assertEqual(len(cp3.responses), 4)                   # page 1 + pages 2-3 + search, nothing swallowed
 
 
 class ApplyJournalGate(CheckpointCase):
@@ -635,6 +733,14 @@ class ApplyJournalGate(CheckpointCase):
         self.assertNotIn("auth_type", call)
         self.assertNotIn("no_scan", call)
         self.assertEqual(len(self.journal().start()), 1)
+
+    def test_csv_reached_by_another_path_still_resumes(self):
+        """Re-review C: a moved out/ folder, /tmp vs /private/tmp or a UNC path vs a mapped drive is not a conflict."""
+        self.recorded()
+        self.assertEqual(len(self.journal(csv="/private/tmp/out/mcp.csv").start()), 1)
+        src = open(os.path.join(HERE, "..", "tool", "mcp_detect_to_scan.py"), encoding="utf-8").read()
+        call = src[src.index("checkpoint.ApplyJournal("):src.index("done_before = journal.start")]
+        self.assertNotIn("csv=", call)
 
     def test_other_user_or_gateway_stops_and_keeps_the_record(self):
         j = self.recorded()

@@ -1491,8 +1491,7 @@ def cmd_apply(a, stem):
     tok = mint_jwt(gw, user, pw)
     source = (platform, api, gw)
     journal = checkpoint.ApplyJournal(stem + ".apply.checkpoint.json", __version__,
-                                      dict(csv=os.path.normcase(os.path.abspath(a.csv)), gateway=gw,
-                                           user=checkpoint.user_tag(user)), log, err)
+                                      dict(gateway=gw, user=checkpoint.user_tag(user)), log, err)
     done_before = journal.start(getattr(a, "fresh", False))
     if done_before:                                  # killed before the CSV was written: record those changes first
         rows = merge_journal(gw, tok, rows, done_before, source)

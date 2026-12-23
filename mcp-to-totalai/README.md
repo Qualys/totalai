@@ -312,8 +312,9 @@ connection, a reboot), run the same command again: it carries on where it stoppe
   `resuming from checkpoint of a plan started <time>, <n> pages done`. The result is the same as one uninterrupted
   run: the first run's start time is kept, so `--days` and the scan-date windows cover the same dates.
 - **Only good answers are saved.** An answer is saved only if it is complete and not an error (HTTP 2xx, XML or JSON
-  that reads, no error code). A batch of hosts that fails is not saved at all, so the next run asks Qualys for it
-  again instead of reusing a bad answer. Paging that follows a server-side cursor (the new detection API's next
+  that reads, no error code). A batch of hosts that fails with an error is not saved at all, so the next run asks
+  Qualys for it again instead of reusing a bad answer. A run that is interrupted (Ctrl+C, a kill) keeps the pages
+  it had read, also in the middle of a batch. Paging that follows a server-side cursor (the new detection API's next
   page, TotalAI lists) is saved only once every page of it has been read, so a resumed run never continues it with
   an old cursor.
 - **Same options only.** A checkpoint is used only by the same tool version, the same command and platform, the same
@@ -331,10 +332,10 @@ connection, a reboot), run the same command again: it carries on where it stoppe
   that is stopped normally (Ctrl+C or an error) writes the CSV and deletes this record. If it is killed before it
   can write the CSV, the next `apply` on that CSV first writes those results into it and does not repeat them. A row
   whose asset was created but whose scan did not start becomes `rescan`. Rows not yet done are applied as usual,
-  and an asset that already exists in TotalAI is never created again. This record belongs to the CSV, the platform
-  and the Qualys user: it never expires, and another tool version or other `apply` options (`--auth-type`,
-  `--no-scan`) still pick it up. An `apply` by another user on that CSV stops and says so. `apply --fresh` discards
-  the record.
+  and an asset that already exists in TotalAI is never created again. This record belongs to the CSV (it sits next
+  to it, so moving `out/` is fine), the platform and the Qualys user: it never expires, and another tool version or
+  other `apply` options (`--auth-type`, `--no-scan`) still pick it up. An `apply` by another user on that CSV stops
+  and says so. `apply --fresh` discards the record.
 - **`check` and `status`** always ask Qualys directly: they are quick, and they must show the current state.
 - **No secrets.** Checkpoints never hold credentials, login tokens or request headers, and never the gateway login
   or its answer, and never the scanner appliance lists. The Qualys user name is kept only as a one-way hash. The saved answers hold the same kind of host

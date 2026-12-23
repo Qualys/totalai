@@ -17,7 +17,8 @@ plan  (PlanCheckpoint) saves the Qualys API answers it reads, as they arrive, in
 apply (ApplyJournal) records every asset it created and scan it launched, as soon as TotalAI answers:
         <csv name>.apply.checkpoint.json
       If apply is killed before it could write the CSV, the next apply puts those results into the CSV first and does
-      not repeat them. The journal is tied to the CSV, the gateway and the user only: it never expires and is never
+      not repeat them. The journal is tied to the gateway and the user only (its file name ties it to the CSV, so a
+      moved out/ folder or another path to it does not matter): it never expires and is never
       dropped because of another tool version or other options (it records real changes in TotalAI).
 
 plan checkpoint: a different tool version or other options -> ignored (and removed); older than MAX_AGE_DAYS after
@@ -390,13 +391,10 @@ class PlanCheckpoint(_Checkpoint):
         s = d.get("scrollInfo")
         if not s:
             return None
-        items = d.get("content")
-        if not items:                             # an empty page ends a scroll
+        if not d.get("content"):                  # an empty page ends a scroll
             return None
-        chain["items"] = chain.get("items", 0) + (len(items) if isinstance(items, list) else 0)
-        total = d.get("totalElements")
-        if isinstance(total, int) and chain["items"] >= total:
-            return None                           # callers stop once they have totalElements items
+        # not complete at totalElements: some callers ask once more and stop only on the empty page. A caller that
+        # stops earlier leaves the chain unsaved (dropped when the next chain on that endpoint starts).
         return ("scroll", urllib.parse.urlsplit(url).path.rstrip("/"), _canon(s))
 
     def urlopen(self, req, *args, **kw):
@@ -437,7 +435,13 @@ class PlanCheckpoint(_Checkpoint):
                 return _Replay(data, url, status)  # not saved: the caller sees it, a resumed run asks again
             if cursor is not None and cursor not in self.pending:
                 return _Replay(data, url, status)  # continues a chain this run did not read live: never saved
-            chain = self.pending.pop(cursor) if cursor is not None else {"answers": []}
+            if cursor is None:                    # a new request on this endpoint: chains left unfinished are dropped
+                path = urllib.parse.urlsplit(url).path.rstrip("/")
+                for k in [k for k, c in self.pending.items() if c["path"] == path]:
+                    del self.pending[k]
+                chain = {"answers": [], "path": path}
+            else:
+                chain = self.pending.pop(cursor)
             chain["answers"].append((f"{key}-{n}", data, method, url))
             nxt = self._cursor_out(url, d, chain)
             if nxt is not None:
@@ -460,8 +464,7 @@ class PlanCheckpoint(_Checkpoint):
             lines.append(json.dumps(e) + "\n")
             names.append((name, e))
         try:
-            with open(self.log_path, "a", encoding="utf-8", newline="\n") as f:
-                f.write("".join(lines))
+            self._append("".join(lines))
         except OSError as e:
             self._write_failed("answers.log", e)
             return
@@ -471,13 +474,23 @@ class PlanCheckpoint(_Checkpoint):
                 b.add(name)
         self.recorded += len(names)
 
+    def _append(self, text):
+        """Append lines to answers.log. A line cut short by a kill is ended first, so it cannot swallow the next."""
+        with open(self.log_path, "a+b") as f:
+            f.seek(0, os.SEEK_END)
+            if f.tell():
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":
+                    text = "\n" + text
+            f.seek(0, os.SEEK_END)
+            f.write(text.encode("utf-8"))
+
     def _drop(self, names):
         names = [n for n in names if n in self.responses]
         if not names:
             return
         try:
-            with open(self.log_path, "a", encoding="utf-8", newline="\n") as f:
-                f.write("".join(json.dumps({"drop": n}) + "\n" for n in names))
+            self._append("".join(json.dumps({"drop": n}) + "\n" for n in names))
         except OSError as e:
             self._write_failed("answers.log", e)
         for n in names:
@@ -487,15 +500,16 @@ class PlanCheckpoint(_Checkpoint):
 
     @contextlib.contextmanager
     def batch(self):
-        """Answers saved inside the block are kept only if the block ends without an exception. A batch that fails
-        (an error envelope, a parse error, a VM API error the caller then records as FAILED) is asked for live by
-        the next run instead of being replayed."""
+        """Answers saved inside the block are dropped again if the block fails with an error (an error envelope, a
+        parse error, a VM API error the caller then records as FAILED): the next run asks for that batch live. An
+        interruption (Ctrl+C, exit) keeps them: each saved answer was already checked, so the next run resumes page
+        by page."""
         stack = self.local.__dict__.setdefault("batches", [])
         mine = set()
         stack.append(mine)
         try:
             yield
-        except BaseException:
+        except Exception:
             with self.lock:
                 self._drop(sorted(mine))
             raise
@@ -504,11 +518,13 @@ class PlanCheckpoint(_Checkpoint):
 
     # ---------------------------------------------------------------- end of run
     def complete(self):
+        self.pending.clear()
         self.uninstall()
         self.delete()
         self.log(f"checkpoint deleted (run complete; {self.replayed} answer(s) reused, {self.recorded} read now)")
 
     def keep(self, why):
+        self.pending.clear()
         self.uninstall()
         self.log(f"checkpoint kept: {why} ({self.path})")
 
@@ -525,7 +541,7 @@ class JournalConflict(SystemExit):
 
 class ApplyJournal(_Checkpoint):
     """Changes apply made in TotalAI (asset created, scan launched), recorded one by one as they happen.
-    options: the CSV path, the gateway and the user (hash) - nothing else decides whether the journal applies."""
+    options: the gateway and the user (hash) - nothing else decides whether the journal applies."""
 
     FIELDS = ("csv_row", "url", "action", "asset_id", "scan_id", "scan_status", "scan_date", "error",
               "totalai_scanner")
@@ -561,11 +577,12 @@ class ApplyJournal(_Checkpoint):
                       f"{aside}; check TotalAI for assets / scans the interrupted apply may have made")
             return []
         done = [e for e in d["done"] if e.get("asset_id") or e.get("scan_id")]
-        if d.get("command") != self.command or d["fingerprint"] != self.fp:
-            diff = self._diff(d)
+        old = d.get("options") if isinstance(d.get("options"), dict) else {}
+        diff = [k for k in ("gateway", "user") if old.get(k) != self.options.get(k)]  # other saved keys do not count
+        if d.get("command") != self.command or diff:
             raise JournalConflict(
                 f"checkpoint {self.path} holds {len(done)} change(s) an interrupted apply made in TotalAI, but it "
-                f"was written for another {' / '.join(diff) or 'CSV, gateway or user'}. Run apply on that CSV as "
+                f"was written for another {' / '.join(diff) or 'gateway or user'}. Run apply on that CSV as "
                 f"that user to record them in the CSV, or add --fresh to discard the record.")
         self.entries = [{k: e.get(k, "") for k in self.FIELDS} for e in d["done"]]
         self.log(f"resuming from checkpoint written {_when(float(d['written']))}, {len(done)} completed change(s) "
