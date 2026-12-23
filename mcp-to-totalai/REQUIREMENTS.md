@@ -1,15 +1,15 @@
 # Requirements
 
-Run `./run.sh check` after setting up `.env`. It tests everything on this page that can
+Run `./run.sh check` (Windows: `.\run.ps1 check`) after setting up `.env`. It tests everything on this page that can
 be tested without writing to TotalAI.
 
 ## 1. Machine
 
 | | |
 |---|---|
-| OS | Linux or macOS |
-| Python | 3.9 or later (`python3 --version`). Standard library only: nothing to `pip install` |
-| Disk | A few MB per run in `out/` |
+| OS | Linux, macOS or Windows (Windows PowerShell 5.1 or PowerShell 7) |
+| Python | 3.9 or later (`python3 --version`; Windows: `py -3 --version`). Standard library only: nothing to `pip install` |
+| Disk | A few MB per run in `out/`. While a plan runs, its checkpoint keeps the API answers read so far (deleted when the plan completes): on a large subscription this can be some hundreds of MB |
 | Where | Any machine with HTTPS access to Qualys. It does **not** need to reach the MCP servers: Qualys scanners do the scanning |
 
 ## 2. Network

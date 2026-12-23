@@ -22,6 +22,7 @@ Examples:
   ./run.sh plan
   ./run.sh plan --ips 10.0.1.0-10.0.1.255          only some hosts
   ./run.sh plan --scanner-tag MyScanners           internal scanners by tag
+  ./run.sh plan --fresh                            start over instead of resuming an interrupted plan
   ./run.sh apply                                   asks before writing to TotalAI
   ./run.sh apply out/mcp-20261203-101500.csv -y    a specific CSV, no prompt
   ./run.sh status
