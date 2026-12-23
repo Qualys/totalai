@@ -185,7 +185,8 @@ def detections(api, auth, qids, what, save_dir=None, ids=None, ips=None, scope=N
             "truncation_limit": str(prep.PAGE), **(scope or {})}
     def read(params, label, hosts):
         try:
-            return prep.vm_detections(api, auth, params, label, save_dir, fatal=fatal)
+            with checkpoint.batch():                 # a failed batch is not saved: the next run asks for it again
+                return prep.vm_detections(api, auth, params, label, save_dir, fatal=fatal)
         except prep.VMApiError as e:
             FAILED.append(f"{label} ({hosts}): {e}")
             err(f"  {label} FAILED, skipped - its hosts have no evidence in this plan: {e}")
@@ -502,9 +503,11 @@ def fetch_hld(a, gw, tok, ids):
     for k in range(0, len(scope_ids), step):
         label = f"detections {k // step + 1}/{n}"
         try:
-            pages += prep.hld_detections(gw, tok, dict(body, hostTarget={"hostIds": [int(i) for i in scope_ids[k:k + step]]},
-                                                       assetsPerPage=step), label, a.save_xml, years,
-                                       found_since=found_since(a))
+            with checkpoint.batch():
+                pages += prep.hld_detections(gw, tok, dict(body, hostTarget={"hostIds": [int(i) for i in
+                                                                                         scope_ids[k:k + step]]},
+                                                           assetsPerPage=step), label, a.save_xml, years,
+                                             found_since=found_since(a))
         except (prep.VMApiError, prep.HLDUnavailable) as e:
             FAILED.append(f"{label} (hosts {k + 1}-{min(k + step, len(scope_ids))}): {e}")
             err(f"  {label} FAILED, skipped - its hosts have no evidence in this plan: {e}")
@@ -518,20 +521,26 @@ def hints_hld(a, gw, tok, ids, body, years, pages):
     log(f"      QID {prep.QID_SERVER} at any date, for MCP paths only (confirmed still needs one in the last "
         f"{a.days} day(s))")
     try:
-        q = prep.hld_detections(gw, tok, dict(body, hostTarget=hld_target(a, ids),
-                                              qidFilter={"selectBy": "QIDS", "includeQids": [prep.QID_SERVER]}),
-                                "mcp-path-hints", a.save_xml, years)
-        hids = sorted(host_ids(q), key=int)
-        if not hids:
-            return q
-        evq = [int(x) for x in mev.CONTAINER_QIDS]
-        return q + prep.hld_detections(gw, tok, dict(body, hostTarget={"hostIds": [int(h) for h in hids]},
-                                                     qidFilter={"selectBy": "QIDS", "includeQids": evq}),
-                                       "mcp-path-hints-containers", a.save_xml, years)
+        with checkpoint.batch():
+            return _hints_hld(a, gw, tok, ids, body, years)
     except (prep.VMApiError, prep.HLDUnavailable) as e:
         FAILED.append(f"mcp-path-hints: {e}")
         err(f"  mcp-path-hints FAILED - using QID {prep.QID_SERVER} from the last {a.days} day(s) only: {e}")
         return pages
+
+
+def _hints_hld(a, gw, tok, ids, body, years):
+    """QID 48288 at any date for the MCP paths, then the container QIDs of those hosts (new API)."""
+    q = prep.hld_detections(gw, tok, dict(body, hostTarget=hld_target(a, ids),
+                                          qidFilter={"selectBy": "QIDS", "includeQids": [prep.QID_SERVER]}),
+                            "mcp-path-hints", a.save_xml, years)
+    hids = sorted(host_ids(q), key=int)
+    if not hids:
+        return q
+    evq = [int(x) for x in mev.CONTAINER_QIDS]
+    return q + prep.hld_detections(gw, tok, dict(body, hostTarget={"hostIds": [int(h) for h in hids]},
+                                                 qidFilter={"selectBy": "QIDS", "includeQids": evq}),
+                                   "mcp-path-hints-containers", a.save_xml, years)
 
 
 def fetch(a, api, auth, gw=None, tok=None):
@@ -621,9 +630,11 @@ def fetch_support(a, api, auth, gw, tok, ids, qids, what):
         for k in range(0, len(ids), step):
             label = f"{what} {k // step + 1}/{n}"
             try:
-                pages += prep.hld_detections(gw, tok, dict(body, hostTarget={"hostIds": [int(i) for i in ids[k:k + step]]},
-                                                           assetsPerPage=step), label, a.save_xml, scan_years(a),
-                                             found_since=found_since(a))
+                with checkpoint.batch():
+                    pages += prep.hld_detections(gw, tok, dict(body, hostTarget={"hostIds": [int(i) for i in
+                                                                                             ids[k:k + step]]},
+                                                               assetsPerPage=step), label, a.save_xml, scan_years(a),
+                                                 found_since=found_since(a))
             except (prep.VMApiError, prep.HLDUnavailable) as e:
                 FAILED.append(f"{label} (hosts {k + 1}-{min(k + step, len(ids))}): {e}")
                 err(f"  {label} FAILED, skipped - its hosts have no supporting evidence in this plan: {e}")
@@ -1391,7 +1402,7 @@ def _plan(a, stem, user, pw, source, verdicts, cp):
             log("      scanner appliance list (VM API: subnets/accounts + TotalAI: launchable IDs)")
             try:
                 vm = mev.appliances(api, basic, prep._open)
-            except SystemExit as e:
+            except (SystemExit, ET.ParseError) as e:
                 err(f"      VM appliance list failed ({e}) - matching by TotalAI appliance IP only")
                 vm = []
             tas = totalai_appliances(gw, tok)
@@ -1426,6 +1437,9 @@ def _plan(a, stem, user, pw, source, verdicts, cp):
     if a.save_xml:
         save(os.path.join(a.save_xml, "detections_48288.csv"), det_rows)
     if not cands:
+        if FAILED:
+            incomplete(cp)
+            sys.exit("No MCP servers with recent evidence in what could be read - the plan is INCOMPLETE (see above)")
         cp.complete()
         sys.exit("No MCP servers with recent evidence - nothing to plan")
     log(f"[5/6] check against TotalAI MCP assets on {gw}")
@@ -1445,14 +1459,19 @@ def _plan(a, stem, user, pw, source, verdicts, cp):
     log(f"PLAN only, nothing was written to TotalAI: {len(todo)} to create + scan [{scanner_summary(todo)}], "
         f"{len(planned) - len(todo)} skip. Review {a.csv}, then: apply {a.csv}")
     if FAILED:
-        err(f"WARNING: the plan is INCOMPLETE - {len(FAILED)} evidence batch(es) could not be read, so MCP servers on "
-            f"those hosts may be missing:")
-        for f in FAILED:
-            err(f"  {f}")
-        err("Re-run plan (a later run often succeeds), or split the run with --tags / --ids.")
-        cp.keep("the next plan with the same options reuses what was read and asks again only for the failed batches")
+        incomplete(cp)
         sys.exit(1)
     cp.complete()
+
+
+def incomplete(cp):
+    """The INCOMPLETE warning; the checkpoint is kept so the next run asks again only for the failed batches."""
+    err(f"WARNING: the plan is INCOMPLETE - {len(FAILED)} evidence batch(es) could not be read, so MCP servers on "
+        f"those hosts may be missing:")
+    for f in FAILED:
+        err(f"  {f}")
+    err("Re-run plan (a later run often succeeds), or split the run with --tags / --ids.")
+    cp.keep("the next plan with the same options reuses what was read and asks again only for the failed batches")
 
 
 def cmd_apply(a, stem):
@@ -1473,8 +1492,7 @@ def cmd_apply(a, stem):
     source = (platform, api, gw)
     journal = checkpoint.ApplyJournal(stem + ".apply.checkpoint.json", __version__,
                                       dict(csv=os.path.normcase(os.path.abspath(a.csv)), gateway=gw,
-                                           user=checkpoint.user_tag(user), no_scan=bool(a.no_scan),
-                                           auth_type=a.auth_type or ""), log, err)
+                                           user=checkpoint.user_tag(user)), log, err)
     done_before = journal.start(getattr(a, "fresh", False))
     if done_before:                                  # killed before the CSV was written: record those changes first
         rows = merge_journal(gw, tok, rows, done_before, source)

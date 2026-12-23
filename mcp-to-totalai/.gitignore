@@ -5,3 +5,6 @@ out/
 # checkpoints of an interrupted plan / apply (saved API answers, no credentials)
 *.checkpoint.json
 *.checkpoint.d/
+
+# temporary files of an interrupted write
+.tmp-*.part

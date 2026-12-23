@@ -296,7 +296,7 @@ While a run is in progress, `out/` may also hold a checkpoint (see below). These
 
 | File | |
 |---|---|
-| `.mcp-to-totalai-plan.checkpoint.json` and `.mcp-to-totalai-plan.checkpoint.d/` | An interrupted `plan`: its options, start time and the Qualys API answers read so far |
+| `.mcp-to-totalai-plan-<id>.checkpoint.json` and `.mcp-to-totalai-plan-<id>.checkpoint.d/` | An interrupted `plan`: its options, start time and the Qualys API answers read so far. `<id>` comes from the options, so plans with different options in the same `out/` keep separate checkpoints |
 | `mcp-<date-time>.apply.checkpoint.json` | An `apply` that was killed before it could write the CSV: the assets it created and the scans it launched |
 
 ---
@@ -306,27 +306,38 @@ While a run is in progress, `out/` may also hold a checkpoint (see below). These
 A `plan` on a large subscription can run for hours. If it stops part way (Ctrl+C, a closed terminal, a lost
 connection, a reboot), run the same command again: it carries on where it stopped.
 
-- **How.** `plan` saves every Qualys API answer it reads (detection pages, CSAM pages, scanner history, appliance
-  and TotalAI lists) in `out/` as it arrives. The next `plan` with the same options reads those answers from
+- **How.** `plan` saves the Qualys API answers it reads (detection pages, CSAM pages, scanner history and TotalAI
+  lists) in `out/` as they arrive. The next `plan` with the same options reads those answers from
   `out/` instead of asking Qualys again, and asks Qualys only from the first page it had not read yet. The log says
-  `resuming from checkpoint written <time>, <n> pages done`. The result is the same as one uninterrupted run: the
-  first run's start time is kept, so `--days` and the scan-date windows cover the same dates.
+  `resuming from checkpoint of a plan started <time>, <n> pages done`. The result is the same as one uninterrupted
+  run: the first run's start time is kept, so `--days` and the scan-date windows cover the same dates.
+- **Only good answers are saved.** An answer is saved only if it is complete and not an error (HTTP 2xx, XML or JSON
+  that reads, no error code). A batch of hosts that fails is not saved at all, so the next run asks Qualys for it
+  again instead of reusing a bad answer. Paging that follows a server-side cursor (the new detection API's next
+  page, TotalAI lists) is saved only once every page of it has been read, so a resumed run never continues it with
+  an old cursor.
 - **Same options only.** A checkpoint is used only by the same tool version, the same command and platform, the same
   Qualys user and the same options that change what is read (`--ids`, `--ips`, `--tags`, `--days`, `--vm-api`,
-  `--scan-years`, `--min-confidence`, scanner options, ...), and only if it is less than 7 days old. Otherwise the
-  log says why it was ignored, and `plan` starts over.
+  `--scan-years`, `--min-confidence`, scanner options, ...), and only within 7 days of the first run's start
+  (resuming does not extend this). Otherwise the log says why it was ignored, and `plan` starts over.
 - **`--fresh`** deletes the checkpoint and starts over, for example to read the latest data after a long pause.
 - **On success** the checkpoint is deleted. A plan that ends with `the plan is INCOMPLETE` keeps it: the next run
   reuses what was read and asks again only for the batches that failed.
 - **A damaged checkpoint** (for example a disk that filled up) is reported with a warning and `plan` starts over.
+- **A checkpoint that cannot be written** (a full disk, a file held by another program) is a warning; `plan`
+  carries on without it. Temporary files (`.tmp-*.part`) that a killed run left in `out/` are removed by the next
+  run.
 - **`apply`** records every asset it creates and every scan it launches, as soon as TotalAI answers. An `apply`
   that is stopped normally (Ctrl+C or an error) writes the CSV and deletes this record. If it is killed before it
   can write the CSV, the next `apply` on that CSV first writes those results into it and does not repeat them. A row
   whose asset was created but whose scan did not start becomes `rescan`. Rows not yet done are applied as usual,
-  and an asset that already exists in TotalAI is never created again. `apply --fresh` ignores the record.
+  and an asset that already exists in TotalAI is never created again. This record belongs to the CSV, the platform
+  and the Qualys user: it never expires, and another tool version or other `apply` options (`--auth-type`,
+  `--no-scan`) still pick it up. An `apply` by another user on that CSV stops and says so. `apply --fresh` discards
+  the record.
 - **`check` and `status`** always ask Qualys directly: they are quick, and they must show the current state.
 - **No secrets.** Checkpoints never hold credentials, login tokens or request headers, and never the gateway login
-  or its answer. The Qualys user name is kept only as a one-way hash. The saved answers hold the same kind of host
+  or its answer, and never the scanner appliance lists. The Qualys user name is kept only as a one-way hash. The saved answers hold the same kind of host
   data as the CSV: treat them like the rest of `out/`.
 
 ---
@@ -437,13 +448,15 @@ Things to know about the new API:
 | `--scanner-tag …: … not found` | The message lists the tags that exist; tag an appliance in Qualys or pick one of those |
 | `already has applied scans` | Run `plan` again; it writes a new CSV |
 | `Not a terminal` | Add `-y` when running `apply` from a script |
-| `No MCP servers with recent evidence` | Nothing found in the last 30 days for what your user can see |
+| `No MCP servers with recent evidence` | Nothing found in the last 30 days for what your user can see. If it adds `the plan is INCOMPLETE`, some batches could not be read: run `plan` again |
 | `no answer in 900s` | Qualys took too long on one page. Set `QUALYS_API_TIMEOUT=1800`, or narrow the run with `--tags` / `--ids` |
 | `new host detection API not available here (...) - using the classic VM API` | Informational: `plan` carries on with the classic API. Use `--vm-api classic` to skip the try |
 | `new host detection API not usable on this platform / subscription` | Only with `--vm-api new`. Run without it (or with `--vm-api classic`) |
 | `the plan is INCOMPLETE - N evidence batch(es) could not be read` | Run `plan` again (a later run often succeeds, and reads only the failed batches again), or split it with `--tags` |
-| `resuming from checkpoint written ...` | Informational: an interrupted `plan` is carried on. Add `--fresh` to start over |
-| `checkpoint ... ignored, starting fresh: ...` | Informational: the checkpoint was for other options, another version, or older than 7 days |
+| `resuming from checkpoint ...` | Informational: an interrupted `plan` or `apply` is carried on. Add `--fresh` to start over |
+| `checkpoint ... ignored, starting fresh: ...` | Informational: the plan checkpoint was from another version, or its first run started more than 7 days ago |
+| `could not write the checkpoint` | Informational: the run carries on; if it is interrupted, the next run may read some answers again. Check free disk space |
+| `checkpoint ... holds N change(s) an interrupted apply made ...` | An interrupted `apply` by another Qualys user left changes not yet in the CSV. Run `apply` on that CSV as that user, or add `--fresh` to discard the record |
 | `cannot write ... - is it open in another program (Excel)?` | Close the CSV in Excel and run again (Windows locks open files) |
 | `running scripts is disabled on this system` (Windows) | `powershell -ExecutionPolicy Bypass -File .\run.ps1 check`, or `Unblock-File .\run.ps1` |
 

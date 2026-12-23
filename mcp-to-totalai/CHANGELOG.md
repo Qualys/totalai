@@ -29,14 +29,28 @@ Windows support, and a `plan` that carries on where it stopped. Existing CSVs, c
   It never prints credentials. Both launchers run the same Python code.
 - **Checkpoint and resume for `plan`.** `plan` saves each Qualys API answer in `out/` as it arrives. If it is
   stopped part way, the next `plan` with the same options resumes: it reads the saved answers instead of asking
-  Qualys again and logs `resuming from checkpoint written <time>, <n> pages done`. The first run's start time is
-  kept, so the result is the same as one uninterrupted run. A checkpoint from another version, other options,
-  another user, or older than 7 days is ignored with a log line; an unreadable one is reported and `plan` starts
-  over. The checkpoint is deleted when `plan` completes. A plan that ends INCOMPLETE keeps it, so the next run asks
-  again only for the batches that failed. New option `plan --fresh` starts over.
+  Qualys again and logs `resuming from checkpoint of a plan started <time>, <n> pages done`. The first run's start
+  time is kept, so the result is the same as one uninterrupted run. Each option set has its own checkpoint, so two
+  plans in one `out/` do not overwrite each other. A checkpoint from another version or another user is ignored
+  with a log line, and so is one whose first run started more than 7 days ago (resuming does not extend this); an
+  unreadable one is reported and `plan` starts over. The checkpoint is deleted when `plan` completes. A plan that
+  ends INCOMPLETE keeps it, also when it found no MCP servers, so the next run asks again only for the batches that
+  failed. New option `plan --fresh` starts over.
+  - Only good answers are saved: HTTP 2xx, XML or JSON that reads, and no error code. A batch that fails is not
+    saved, so the next run asks Qualys for it again. A cut-off or garbled detection page is a failed batch (listed
+    in the INCOMPLETE warning) instead of an error trace.
+  - Paging that follows a server-side cursor (the new detection API's next page, TotalAI lists) is saved only once
+    all of its pages have been read. Paging by host ID (the classic detection API, CSAM) resumes page by page.
+  - Saved answers are listed in a file that grows by one line per answer, instead of rewriting an index each time.
+  - A checkpoint that cannot be written is a warning, and `plan` carries on. Moving a file into place is retried
+    for a moment when Windows reports it in use. Temporary files a killed run left behind are removed, and git
+    ignores them.
+  - Scanner appliance lists are never saved.
 - **`apply` records each change as it happens.** Every asset created and scan launched is written to a checkpoint
   as soon as TotalAI answers. If `apply` is killed before it can write the CSV, the next `apply` puts those results
-  into the CSV first and does not repeat them. `apply --fresh` ignores the record.
+  into the CSV first and does not repeat them. The record belongs to the CSV, the platform and the Qualys user: it
+  never expires, and another tool version or other `apply` options still pick it up. An `apply` by another user on
+  that CSV stops with a message instead of ignoring the record. `apply --fresh` discards it.
 - **Checkpoints hold no credentials or tokens.** The gateway login and request headers are never saved, and the
   user name is kept only as a one-way hash. Checkpoint files are ignored by git.
 - **Safer files on every platform.** The CSV and checkpoints are written to a temporary file and then moved into

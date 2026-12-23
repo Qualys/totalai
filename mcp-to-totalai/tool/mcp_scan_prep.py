@@ -179,7 +179,10 @@ def vm_detections(api, auth, params, what, save_dir=None, fatal=True):
                 continue
             _fail(f"{what}: no answer in {API_TIMEOUT}s after 3 tries - set QUALYS_API_TIMEOUT higher, or narrow "
                   f"the run with --tags / --ids / --ips", fatal)
-        root = ET.fromstring(body)
+        try:
+            root = ET.fromstring(body)
+        except ET.ParseError as e:              # a cut-off or garbled answer: this batch failed, the caller decides
+            _fail(f"{what}: the answer is not valid XML ({e}; {len(body):,} bytes)", fatal)
         code = root.findtext(".//RESPONSE/CODE")
         if code:  # SIMPLE_RETURN error envelope
             _fail(f"{what}: API error {code}: {root.findtext('.//RESPONSE/TEXT')}", fatal)
